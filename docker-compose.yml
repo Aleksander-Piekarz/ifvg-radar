@@ -1,0 +1,15 @@
+services:
+  ifvg-radar:
+    build: .
+    container_name: ifvg-radar
+    restart: unless-stopped
+    env_file:
+      - path: .env        # opcjonalny: bez niego dzialaja wartosci domyslne
+        required: false
+    ports:
+      - "${HOST_PORT:-8000}:8000"
+    volumes:
+      - ifvg_data:/data    # sygnaly (signals.jsonl) i cache backtestu
+
+volumes:
+  ifvg_data:

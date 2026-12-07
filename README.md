@@ -1,0 +1,108 @@
+# IFVG Radar
+
+Detektor setupu **FVG → IFVG (inwersja) → retest** z potwierdzeniem **order flow** (delta, dywergencja CVD,
+absorpcja) na danych tickowych z Binance, z wykresem na żywo w przeglądarce i alertami na Telegram.
+
+Wszystko liczy się na **zamknięciu świecy**. Sygnał pojawia się, gdy zamyka się świeca retestu, nie w jej trakcie.
+
+## Jak to działa
+
+1. Strumień `aggTrade` (z flagą agresora) buduje świece z **deltą** i **CVD**. Historia startowa to klines
+   z Binance, które zawierają `takerBuyBase`, więc delta historyczna jest dokładna.
+2. **FVG**: luka trzech świec (`low[3] > high[1]` bycza, `high[3] < low[1]` niedźwiedzia), min. wysokość = `MIN_FVG_ATR`·ATR.
+3. **IFVG**: świeca **zamyka się** za przeciwną krawędzią strefy. Strefa zmienia polaryzację (przebita bearish FVG = wsparcie).
+4. **Sweep** (opcjonalny): przed inwersją zebrano płynność, czyli swing low (long) / swing high (short) został
+   przebity knotem i odzyskany zamknięciem. To jest "SSL" z Twojego obrazka.
+5. **Retest**: cena wraca do IFVG, dotyka strefy i zamyka się w kierunku setupu powyżej/poniżej środka strefy.
+6. **Order flow** na świecy retestu, wymagane `OF_MIN` z 3: delta (|delta|/vol ≥ `DELTA_MIN`), dywergencja CVD
+   względem ostatnich 10 świec, absorpcja (wolumen ≥ `ABS_VOL_MULT`·średnia przy małym zasięgu).
+7. **Plan**: SL za punktem unieważnienia (dolna/górna krawędź strefy lub knot retestu + bufor ATR), TP na najbliższej
+   niezebranej płynności (swing pivot lub PDH/PDL), filtr `MIN_RR`.
+
+Na wykresie: świece, VWAP dzienny (UTC), PDH/PDL, strefy FVG (przerywane) i IFVG (żółte), strzałki sygnałów,
+boxy SL/TP z RR oraz panel delta + CVD. Klik w sygnał w panelu przewija wykres do niego.
+
+## Uruchomienie na Proxmoxie
+
+Najprościej: **LXC Debian 12** (unprivileged, w opcjach kontenera włącz `nesting=1` i `keyctl=1` dla Dockera),
+1 vCPU i 512 MB RAM w zupełności wystarczą.
+
+```bash
+apt update && apt install -y docker.io docker-compose-plugin git unzip
+unzip ifvg-radar.zip && cd ifvg-radar
+cp .env.example .env        # ustaw SYMBOL/TIMEFRAME, opcjonalnie Telegram
+docker compose up -d --build
+```
+
+Wykres: `http://<ip-lxc>:8000`. Logi: `docker compose logs -f`. Sygnały są dopisywane do `signals.jsonl` w wolumenie `ifvg_data` (w kontenerze `/data`).
+
+**Bez Dockera** (LXC/VM):
+
+```bash
+apt install -y python3-venv && python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Do systemd wystarczy unit z `ExecStart=/opt/ifvg-radar/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000`
+i `EnvironmentFile=/opt/ifvg-radar/.env`.
+
+Serwer musi mieć wyjście na `fapi.binance.com`, `fstream.binance.com` (futures) lub `api.binance.com`,
+`stream.binance.com` (spot). Binance blokuje część regionów (np. USA, HTTP 451). Wystawianie na świat tylko
+przez reverse proxy z autoryzacją/VPN. Aplikacja sama nie ma logowania.
+
+## Wdrożenie przez Arcane (Projects -> From Git Repo)
+
+Kreator zwykłego projektu w Arcane ma tylko edytor `docker-compose.yml` i `.env` (bez wgrywania plików), a ten
+compose używa `build: .`, więc kod musi przyjść z repozytorium Git.
+
+1. Wrzuć zawartość tego katalogu do repozytorium Git (`.gitignore` pilnuje, żeby `.env` nie trafił do repo).
+   Prywatne repo wymaga w Arcane danych dostępowych (token) do repozytorium.
+2. Arcane -> **Projekty -> Utwórz Projekt (strzałka obok) -> From Git Repo**: podaj adres repo, gałąź `main`
+   i plik compose `docker-compose.yml`, nazwa projektu np. `ifvg-radar`.
+3. W edytorze `.env` projektu ustaw to, co chcesz zmienić (`SYMBOL`, `TIMEFRAME`, `HOST_PORT`, opcjonalnie
+   `TELEGRAM_TOKEN`/`TELEGRAM_CHAT_ID`); wzór w `.env.example`. Bez `.env` ruszą wartości domyślne.
+4. **Uruchom / Deploy** z budowaniem obrazu. Po zmianach w repo: synchronizacja Git, potem ponowny build.
+5. Nginx Proxy Manager: nowy **Proxy Host** (np. `radar.twojadomena`) -> Forward `http://<IP-hosta-docker>:<HOST_PORT>`,
+   zaznacz **Websockets Support** (wykres używa `/ws`), SSL z Let's Encrypt, a dostęp ogranicz **Access List** (aplikacja
+   nie ma własnego logowania).
+
+## Tryb testowy
+
+`FEED=mock` uruchamia syntetyczny rynek (czas przyspieszony 60×, świeca 5m zamyka się co ~5 s), więc możesz
+oglądać UI i detektor bez giełdy: `FEED=mock uvicorn app.main:app --port 8000`.
+
+## Backtest
+
+Ten sam silnik co na żywo, na historii z `data.binance.vision` (1m klines z `takerBuy`, więc delta jest dokładna,
+przeliczone na Twój TF). Uruchom na serwerze, który ma dostęp do internetu:
+
+```bash
+docker compose run --rm ifvg-radar python -m app.backtest --symbol BTCUSDT --tf 5m \
+    --start 2026-06-01 --end 2026-11-30 --csv /data/trades.csv
+# albo bez Dockera: python -m app.backtest --start ... --end ...
+```
+
+Raport zawiera: liczbę transakcji, win%, średnie R, PF, max drawdown w R, wynik **out-of-sample** (ostatnie 30%
+okresu, `--oos`) oraz **ablację filtrów** (pełny setup vs bez order flow vs bez sweepa), czyli odpowiedź na pytanie,
+czy order flow w ogóle coś dodaje. Symulacja jest ostrożna: przy SL i TP w jednej świecy liczy SL, jedna pozycja
+naraz, koszty `--fee-bps` + `--slip-bps` na stronę, timeout `--max-hold` świec. Patrz na `n`: kilkanaście
+transakcji nie dowodzi niczego.
+
+## Testy
+
+```bash
+pip install pytest && python -m pytest tests -q
+```
+
+## Ograniczenia, o których warto wiedzieć
+
+- Delta i CVD pochodzą z **jednej giełdy** (Binance USD-M). Spot, Bybit i OKX mogą pokazywać co innego.
+- Domyślne progi to punkt wyjścia, nie wynik optymalizacji. **Nie ma tu backtestu** ani dowodu na przewagę.
+  Zanim zaczniesz na tym handlować, sprawdź setup na danych historycznych (`data.binance.vision` ma aggTrades).
+- Po rozłączeniu WebSocketu luka jest łatana z REST (klines), ale świeca w trakcie może mieć drobne różnice.
+- Ścieżka na żywo (Binance WS + REST) nie była testowana na prawdziwej giełdzie w środowisku, w którym powstał kod
+  (brak dostępu). Parsowanie klines jest pokryte testem, a UI i detektor działają na danych syntetycznych.
+- Futures `aggTrade` działa od marca 2026 pod `wss://fstream.binance.com/market/ws/...` (stary `/ws/` już nie).
+
+Wykres: TradingView Lightweight Charts™ (Apache-2.0).

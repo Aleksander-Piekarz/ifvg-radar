@@ -1,0 +1,166 @@
+import asyncio
+import json
+import logging
+import os
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .candles import CandleBuilder
+from .config import Config
+from .detector import Engine
+from .feeds import make_feed
+from .notify import notify
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("app")
+
+HERE = os.path.dirname(__file__)
+
+
+class State:
+    def __init__(self) -> None:
+        self.cfg = Config()
+        self.engine = Engine(self.cfg)
+        self.builder = CandleBuilder(self.cfg.tf_sec)
+        self.feed = make_feed(self.cfg)
+        self.clients: set[WebSocket] = set()
+        self.ready = False
+
+    # ---- serialisation
+    def forming_json(self):
+        c = self.builder.cur
+        if c is None:
+            return None
+        last_cvd = self.engine.candles[-1].cvd if self.engine.candles else 0.0
+        j = c.to_json()
+        j["cvd"] = round(last_cvd + c.delta, 4)
+        j["vwap"] = round(self.engine.vwap_preview(c), 2)
+        return j
+
+    def overlay_json(self) -> dict:
+        e = self.engine
+        return {
+            "zones": [z.to_json() for z in e.zones if z.state != "dead"],
+            "signals": [s.to_json() for s in e.signals[-100:]],
+            "levels": e.levels(),
+        }
+
+    def full_state(self) -> dict:
+        return {
+            "config": {"symbol": self.cfg.symbol, "timeframe": self.cfg.timeframe,
+                       "market": self.cfg.market, "feed": self.cfg.feed, "tf_sec": self.cfg.tf_sec},
+            "candles": [c.to_json() for c in self.engine.candles],
+            "forming": self.forming_json(),
+            **self.overlay_json(),
+        }
+
+    async def broadcast(self, msg: dict) -> None:
+        if not self.clients:
+            return
+        data = json.dumps(msg)
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_text(data)
+            except Exception:  # noqa: BLE001
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+    # ---- pipeline
+    async def bootstrap(self) -> None:
+        closed, forming = await self.feed.history()
+        for c in closed:
+            self.engine.add_closed(c)
+        self.builder.seed(forming)
+        log.info("bootstrapped %d candles, %d zones, %d historic signals",
+                 len(closed), len(self.engine.zones), len(self.engine.signals))
+
+    async def _on_close(self, closed, live: bool) -> None:
+        sigs = self.engine.add_closed(closed)
+        for s in sigs:
+            log.info("SIGNAL %s", s.to_json())
+            if live:
+                asyncio.create_task(notify(self.cfg, s))
+        await self.broadcast({"type": "close", "candle": closed.to_json(),
+                              "forming": self.forming_json(), **self.overlay_json()})
+
+    async def run_feed(self) -> None:
+        while True:
+            try:
+                await self.bootstrap()
+                break
+            except Exception as e:  # noqa: BLE001
+                log.error("bootstrap failed: %r - retry in 5s", e)
+                await asyncio.sleep(5)
+        self.ready = True
+        async for t in self.feed.trades():
+            if t is None:  # reconnected: repair the gap from REST history
+                try:
+                    closed, forming = await self.feed.history()
+                    for c in closed:
+                        if not self.engine.candles or c.t > self.engine.candles[-1].t:
+                            await self._on_close(c, live=False)
+                    self.builder.seed(forming)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("resync failed: %r", e)
+                continue
+            closed = self.builder.on_trade(*t)
+            if closed is not None:
+                await self._on_close(closed, live=True)
+
+    async def run_ticks(self) -> None:
+        last = -1
+        while True:
+            await asyncio.sleep(0.4)
+            if self.builder.version != last and self.clients:
+                last = self.builder.version
+                f = self.forming_json()
+                if f:
+                    await self.broadcast({"type": "tick", "candle": f})
+
+
+state = State()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    tasks = [asyncio.create_task(state.run_feed()), asyncio.create_task(state.run_ticks())]
+    yield
+    for t in tasks:
+        t.cancel()
+
+
+app = FastAPI(title="IFVG Radar", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=os.path.join(HERE, "static")), name="static")
+
+
+@app.get("/")
+async def index():
+    return FileResponse(os.path.join(HERE, "static", "index.html"))
+
+
+@app.get("/api/health")
+async def health():
+    return {"ready": state.ready, "candles": len(state.engine.candles), "clients": len(state.clients)}
+
+
+@app.get("/api/state")
+async def get_state():
+    return state.full_state()
+
+
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    state.clients.add(ws)
+    try:
+        while True:
+            await ws.receive_text()  # keep-alive; client sends nothing important
+    except WebSocketDisconnect:
+        pass
+    finally:
+        state.clients.discard(ws)

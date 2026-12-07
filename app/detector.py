@@ -1,0 +1,278 @@
+"""FVG -> IFVG -> retest detector with order-flow confirmation.
+
+Everything runs on *closed* candles. Indices are absolute (they keep growing),
+`self.base` is the absolute index of candles[0] so old candles can be trimmed.
+
+Long setup (mirror image for short):
+  1. a bearish FVG forms (high[i] < low[i-2]);
+  2. a candle CLOSES above the top of that FVG -> the zone is inverted (IFVG) and
+     becomes support;
+  3. (optional) before the inversion a sell-side liquidity pool (swing low) was swept;
+  4. price comes back into the IFVG and gets rejected (retest candle: touches the zone,
+     closes bullish above the zone midpoint);
+  5. order flow on the retest candle: >= OF_MIN of {delta, cvd_div, absorption};
+  6. target = nearest unswept swing high / PDH above entry, RR >= MIN_RR.
+"""
+from typing import Optional
+
+from .config import Config
+from .models import Candle, Signal, Zone
+
+
+class Engine:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.candles: list[Candle] = []
+        self.base = 0
+        self.zones: list[Zone] = []
+        self.signals: list[Signal] = []
+        self._zid = 0
+        self._sid = 0
+        # session VWAP accumulators (reset at 00:00 UTC)
+        self._vw_day = None
+        self._vw_pv = 0.0
+        self._vw_v = 0.0
+
+    # ------------------------------------------------------------------ helpers
+    @property
+    def last_idx(self) -> int:
+        return self.base + len(self.candles) - 1
+
+    def at(self, i: int) -> Candle:
+        return self.candles[i - self.base]
+
+    def atr(self, i: int, n: int = 14) -> float:
+        lo = max(self.base + 1, i - n + 1)
+        trs = []
+        for j in range(lo, i + 1):
+            c, p = self.at(j), self.at(j - 1)
+            trs.append(max(c.h - c.l, abs(c.h - p.c), abs(c.l - p.c)))
+        return sum(trs) / len(trs) if trs else 0.0
+
+    def _pivot_low(self, p: int) -> bool:
+        k = self.cfg.pivot_k
+        if p - k < self.base or p + k > self.last_idx:
+            return False
+        v = self.at(p).l
+        return all(self.at(j).l > v for j in range(p - k, p + k + 1) if j != p)
+
+    def _pivot_high(self, p: int) -> bool:
+        k = self.cfg.pivot_k
+        if p - k < self.base or p + k > self.last_idx:
+            return False
+        v = self.at(p).h
+        return all(self.at(j).h < v for j in range(p - k, p + k + 1) if j != p)
+
+    # --------------------------------------------------------------------- vwap
+    def vwap_preview(self, c: Candle) -> float:
+        """VWAP including candle `c` without mutating state (used for the forming candle)."""
+        day = c.t // 86400
+        pv, v = (self._vw_pv, self._vw_v) if day == self._vw_day else (0.0, 0.0)
+        pv += (c.h + c.l + c.c) / 3 * c.v
+        v += c.v
+        return pv / v if v > 0 else c.c
+
+    def _vwap_commit(self, c: Candle) -> float:
+        day = c.t // 86400
+        if day != self._vw_day:
+            self._vw_day, self._vw_pv, self._vw_v = day, 0.0, 0.0
+        self._vw_pv += (c.h + c.l + c.c) / 3 * c.v
+        self._vw_v += c.v
+        return self._vw_pv / self._vw_v if self._vw_v > 0 else c.c
+
+    # ------------------------------------------------------------------- levels
+    def levels(self, forming: Optional[Candle] = None) -> dict:
+        if not self.candles:
+            return {"pdh": None, "pdl": None}
+        cur = self.candles[-1].t // 86400
+        prev = [c for c in self.candles if c.t // 86400 == cur - 1]
+        if not prev:
+            return {"pdh": None, "pdl": None}
+        return {"pdh": max(c.h for c in prev), "pdl": min(c.l for c in prev)}
+
+    # ------------------------------------------------------------------ main entry
+    def add_closed(self, c: Candle) -> list[Signal]:
+        prev = self.candles[-1] if self.candles else None
+        c.cvd = (prev.cvd if prev else 0.0) + c.delta
+        c.vwap = self._vwap_commit(c)
+        self.candles.append(c)
+        i = self.last_idx
+
+        new_signals: list[Signal] = []
+        if i - self.base >= 2:
+            new_signals = self._update_zones(i)
+            self._detect_fvg(i)
+
+        # trim memory
+        extra = len(self.candles) - self.cfg.max_candles
+        if extra > 0:
+            del self.candles[:extra]
+            self.base += extra
+            self.zones = [z for z in self.zones if z.state in ("fvg", "ifvg") or (z.t_end or 0) >= self.candles[0].t]
+            self.signals = [s for s in self.signals if s.t >= self.candles[0].t]
+        return new_signals
+
+    # ---------------------------------------------------------------- FVG detect
+    def _detect_fvg(self, i: int) -> None:
+        c1, c3 = self.at(i - 2), self.at(i)
+        atr = self.atr(i)
+        if atr <= 0:
+            return
+        min_h = self.cfg.min_fvg_atr * atr
+        z = None
+        if c3.l > c1.h and (c3.l - c1.h) >= min_h:
+            z = Zone(self._zid, "bull", top=c3.l, bottom=c1.h, t_start=c1.t, idx_formed=i)
+        elif c3.h < c1.l and (c1.l - c3.h) >= min_h:
+            z = Zone(self._zid, "bear", top=c1.l, bottom=c3.h, t_start=c1.t, idx_formed=i)
+        if z:
+            self._zid += 1
+            self.zones.append(z)
+            alive = [x for x in self.zones if x.state in ("fvg", "ifvg")]
+            for old in alive[:-60]:  # cap number of live zones
+                old.state, old.t_end = "dead", c3.t
+
+    # --------------------------------------------------------------- zone update
+    def _update_zones(self, i: int) -> list[Signal]:
+        c = self.at(i)
+        out: list[Signal] = []
+        for z in self.zones:
+            if z.state not in ("fvg", "ifvg"):
+                continue
+            if i - z.idx_formed > self.cfg.zone_max_age:
+                z.state, z.t_end = "dead", c.t
+                continue
+            if z.state == "fvg":
+                if z.kind == "bear" and c.c > z.top:
+                    self._invert(z, i, c, "long")
+                elif z.kind == "bull" and c.c < z.bottom:
+                    self._invert(z, i, c, "short")
+                continue
+            # state == ifvg
+            if i <= z.idx_inverted:
+                continue
+            if i - z.idx_inverted > self.cfg.retest_window:
+                z.state, z.t_end = "dead", c.t
+                continue
+            if (z.direction == "long" and c.c < z.bottom) or (z.direction == "short" and c.c > z.top):
+                z.state, z.t_end = "dead", c.t  # zone failed
+                continue
+            if self._is_retest(z, c):
+                # overlapping zones can all be retested by the same candle: one signal per
+                # direction per candle is enough
+                if any(s.direction == z.direction for s in out):
+                    continue
+                sig = self._evaluate(z, i, c)
+                if sig:
+                    z.state, z.t_end = "done", c.t
+                    self.signals.append(sig)
+                    out.append(sig)
+        return out
+
+    @staticmethod
+    def _invert(z: Zone, i: int, c: Candle, direction: str) -> None:
+        z.state, z.direction, z.idx_inverted, z.t_inverted = "ifvg", direction, i, c.t
+
+    @staticmethod
+    def _is_retest(z: Zone, c: Candle) -> bool:
+        mid = (z.top + z.bottom) / 2
+        if z.direction == "long":
+            return c.l <= z.top and c.c > c.o and c.c >= mid
+        return c.h >= z.bottom and c.c < c.o and c.c <= mid
+
+    # ---------------------------------------------------------------- evaluation
+    def _swept(self, direction: str, lo: int, hi: int) -> bool:
+        """Was a swing low (long) / swing high (short) swept and reclaimed within [lo, hi]?"""
+        k = self.cfg.pivot_k
+        lo = max(lo, self.base + k + 1)
+        for s in range(lo, hi + 1):
+            cs = self.at(s)
+            for p in range(max(self.base + k, s - 60), s - k):
+                if direction == "long":
+                    if self._pivot_low(p) and cs.l < self.at(p).l < cs.c:
+                        return True
+                else:
+                    if self._pivot_high(p) and cs.h > self.at(p).h > cs.c:
+                        return True
+        return False
+
+    def _order_flow(self, direction: str, i: int) -> dict:
+        c = self.at(i)
+        long = direction == "long"
+        ratio = c.delta / c.v if c.v > 0 else 0.0
+        delta_ok = ratio >= self.cfg.delta_min if long else ratio <= -self.cfg.delta_min
+
+        cvd_div = False
+        lo = max(self.base, i - 10)
+        if i - lo >= 3:
+            window = range(lo, i)
+            if long:
+                j = min(window, key=lambda x: self.at(x).l)
+                cvd_div = c.l <= self.at(j).l and c.cvd > self.at(j).cvd
+            else:
+                j = max(window, key=lambda x: self.at(x).h)
+                cvd_div = c.h >= self.at(j).h and c.cvd < self.at(j).cvd
+
+        absorption = False
+        vols = [self.at(x).v for x in range(max(self.base, i - 20), i)]
+        if vols:
+            avg = sum(vols) / len(vols)
+            atr = self.atr(i)
+            mid = (c.h + c.l) / 2
+            in_dir = c.c > mid if long else c.c < mid
+            absorption = avg > 0 and c.v >= self.cfg.abs_vol_mult * avg and (c.h - c.l) <= 1.5 * atr and in_dir
+        return {"delta": delta_ok, "cvd_div": cvd_div, "absorption": absorption,
+                "delta_ratio": round(ratio, 3)}
+
+    def _target(self, direction: str, i: int, entry: float) -> tuple[Optional[float], str]:
+        long = direction == "long"
+        best, kind = None, ""
+        lo = max(self.base + self.cfg.pivot_k, i - 300)
+        for p in range(lo, i - self.cfg.pivot_k + 1):
+            if long and self._pivot_high(p):
+                px = self.at(p).h
+                if px > entry and max(self.at(j).h for j in range(p + 1, i + 1)) < px:
+                    if best is None or px < best:
+                        best, kind = px, "swing"
+            elif not long and self._pivot_low(p):
+                px = self.at(p).l
+                if px < entry and min(self.at(j).l for j in range(p + 1, i + 1)) > px:
+                    if best is None or px > best:
+                        best, kind = px, "swing"
+        lv = self.levels()
+        today = [x for x in self.candles if x.t // 86400 == self.at(i).t // 86400]
+        if long and lv["pdh"] and lv["pdh"] > entry and (not today or max(x.h for x in today) < lv["pdh"]):
+            if best is None or lv["pdh"] < best:
+                best, kind = lv["pdh"], "PDH"
+        if not long and lv["pdl"] and lv["pdl"] < entry and (not today or min(x.l for x in today) > lv["pdl"]):
+            if best is None or lv["pdl"] > best:
+                best, kind = lv["pdl"], "PDL"
+        return best, kind
+
+    def _evaluate(self, z: Zone, i: int, c: Candle) -> Optional[Signal]:
+        d = z.direction
+        atr = self.atr(i)
+        if atr <= 0:
+            return None
+        swept = self._swept(d, z.idx_formed - self.cfg.sweep_lookback, z.idx_inverted)
+        if self.cfg.require_sweep and not swept:
+            return None
+        flags = self._order_flow(d, i)
+        n = sum(bool(flags[k]) for k in ("delta", "cvd_div", "absorption"))
+        if n < self.cfg.of_min:
+            return None
+        flags["sweep"] = swept
+
+        entry = c.c
+        buf = self.cfg.stop_buffer_atr * atr
+        stop = (min(z.bottom, c.l) - buf) if d == "long" else (max(z.top, c.h) + buf)
+        target, kind = self._target(d, i, entry)
+        risk = abs(entry - stop)
+        if target is None or risk <= 0:
+            return None
+        rr = abs(target - entry) / risk
+        if rr < self.cfg.min_rr:
+            return None
+        sig = Signal(self._sid, z.id, d, c.t, entry, stop, target, round(rr, 2),
+                     z.top, z.bottom, flags, kind)
+        self._sid += 1
+        return sig
