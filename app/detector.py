@@ -27,7 +27,7 @@ CISD (Change In State of Delivery, per the MTF material) - long, mirrored for sh
 """
 from typing import Optional
 
-from .config import Config
+from .config import TF_SECONDS, Config
 from .models import Candle, Signal, Zone
 
 
@@ -44,6 +44,10 @@ class Engine:
         self._vw_day = None
         self._vw_pv = 0.0
         self._vw_v = 0.0
+        # higher-timeframe aggregation (closed HTF candles only) and daily trade budget
+        self.htf: list[Candle] = []
+        self._hcur: Optional[Candle] = None
+        self._day_count: dict[int, int] = {}
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -109,6 +113,7 @@ class Engine:
         c.vwap = self._vwap_commit(c)
         self.candles.append(c)
         i = self.last_idx
+        self._htf_update(c)
 
         new_signals: list[Signal] = []
         if i - self.base >= 2:
@@ -116,6 +121,7 @@ class Engine:
             self._detect_fvg(i)
             if "cisd" in self.cfg.strategies:
                 new_signals += self._cisd(i)
+            new_signals = self._apply_budget(c, new_signals)
 
         # trim memory
         extra = len(self.candles) - self.cfg.max_candles
@@ -125,6 +131,123 @@ class Engine:
             self.zones = [z for z in self.zones if z.state in ("fvg", "ifvg") or (z.t_end or 0) >= self.candles[0].t]
             self.signals = [s for s in self.signals if s.t >= self.candles[0].t]
         return new_signals
+
+    # ------------------------------------------------------------ day-trade gates
+    def _htf_update(self, c: Candle) -> None:
+        sec = TF_SECONDS[self.cfg.htf_tf]
+        b = c.t // sec * sec
+        cur = self._hcur
+        if cur is None or cur.t != b:
+            if cur is not None:
+                self.htf.append(cur)
+                del self.htf[:-800]
+            self._hcur = Candle(b, c.o, c.h, c.l, c.c, c.v)
+        else:
+            cur.h, cur.l, cur.c, cur.v = max(cur.h, c.h), min(cur.l, c.l), c.c, cur.v + c.v
+
+    def _htf_pivots(self) -> tuple[list[tuple[int, float]], list[tuple[int, float]]]:
+        """Confirmed pivot highs / lows of the closed HTF candles: lists of (index, price)."""
+        k, h = self.cfg.htf_pivot_k, self.htf
+        hi, lo = [], []
+        for p in range(k, len(h) - k):
+            w = h[p - k:p + k + 1]
+            if h[p].h == max(x.h for x in w) and sum(1 for x in w if x.h == h[p].h) == 1:
+                hi.append((p, h[p].h))
+            if h[p].l == min(x.l for x in w) and sum(1 for x in w if x.l == h[p].l) == 1:
+                lo.append((p, h[p].l))
+        return hi, lo
+
+    def bias(self) -> str:
+        """'long' | 'short' | 'neutral' from CLOSED higher-timeframe data only (no look-ahead)."""
+        mode = self.cfg.htf_bias
+        if mode == "off":
+            return "any"
+        if mode == "struct":
+            hi, lo = self._htf_pivots()
+            if len(hi) < 2 or len(lo) < 2:
+                return "neutral"
+            up = hi[-1][1] > hi[-2][1] and lo[-1][1] > lo[-2][1]
+            dn = hi[-1][1] < hi[-2][1] and lo[-1][1] < lo[-2][1]
+            return "long" if up else "short" if dn else "neutral"
+        if mode == "ema":
+            n = self.cfg.htf_ema
+            if len(self.htf) < n:
+                return "neutral"
+            k = 2 / (n + 1)
+            ema = self.htf[0].c
+            for x in self.htf[1:]:
+                ema += k * (x.c - ema)
+            last = self.htf[-1].c
+            return "long" if last > ema else "short" if last < ema else "neutral"
+        if mode == "dol":  # draw on liquidity: one side of yesterday's range taken, the other one is the draw
+            lv = self.levels()
+            if not (lv["pdh"] and lv["pdl"]):
+                return "neutral"
+            day = self.candles[-1].t // 86400
+            today = [x for x in self.candles if x.t // 86400 == day]
+            hi, lo = max(x.h for x in today), min(x.l for x in today)
+            if lo < lv["pdl"] and hi < lv["pdh"]:
+                return "long"
+            if hi > lv["pdh"] and lo > lv["pdl"]:
+                return "short"
+            return "neutral"
+        return "any"
+
+    def _in_session(self, t: int) -> bool:
+        if not self.cfg.sessions:
+            return True
+        h = t // 3600 % 24
+        for part in self.cfg.sessions.split(","):
+            a, _, b = part.strip().partition("-")
+            if a and b and int(a) <= h < int(b):
+                return True
+        return False
+
+    def _gate(self, d: str, c: Candle) -> bool:
+        cfg = self.cfg
+        if not self._in_session(c.t):
+            return False
+        if cfg.max_trades_day and self._day_count.get(c.t // 86400, 0) >= cfg.max_trades_day:
+            return False
+        b = self.bias()
+        return b == "any" or b == d
+
+    def _apply_budget(self, c: Candle, sigs: list[Signal]) -> list[Signal]:
+        """Count emitted signals per UTC day; if two fire on the same candle, keep only what fits."""
+        if not sigs:
+            return sigs
+        day = c.t // 86400
+        cap = self.cfg.max_trades_day
+        keep = sigs if not cap else sigs[:max(0, cap - self._day_count.get(day, 0))]
+        for s in sigs[len(keep):]:
+            if s in self.signals:
+                self.signals.remove(s)
+        self._day_count[day] = self._day_count.get(day, 0) + len(keep)
+        return keep
+
+    def _target_htf(self, d: str, entry: float, risk: float, i: int) -> tuple[Optional[float], str]:
+        """Nearest unswept HTF swing / PDH-PDL that gives RR >= MIN_RR (not just the nearest level)."""
+        long = d == "long"
+        cands: list[tuple[float, str]] = []
+        hi, lo = self._htf_pivots()
+        for p, px in (hi if long else lo):
+            later = [x for x in self.htf[p + 1:]] + ([self._hcur] if self._hcur else [])
+            if long and px > entry and all(x.h < px for x in later):
+                cands.append((px, "htf-swing"))
+            if not long and px < entry and all(x.l > px for x in later):
+                cands.append((px, "htf-swing"))
+        lv = self.levels()
+        day = self.at(i).t // 86400
+        today = [x for x in self.candles if x.t // 86400 == day]
+        if long and lv["pdh"] and lv["pdh"] > entry and max(x.h for x in today) < lv["pdh"]:
+            cands.append((lv["pdh"], "PDH"))
+        if not long and lv["pdl"] and lv["pdl"] < entry and min(x.l for x in today) > lv["pdl"]:
+            cands.append((lv["pdl"], "PDL"))
+        ok = [(px, k) for px, k in cands if abs(px - entry) / risk >= self.cfg.min_rr]
+        if not ok:
+            return None, ""
+        px, k = min(ok, key=lambda x: abs(x[0] - entry))
+        return px, k
 
     # ---------------------------------------------------------------- FVG detect
     def _detect_fvg(self, i: int) -> None:
@@ -276,11 +399,18 @@ class Engine:
             return None
         flags["sweep"] = swept
 
+        if not self._gate(d, c):
+            return None
         entry = c.c
         buf = self.cfg.stop_buffer_atr * atr
         stop = (min(z.bottom, c.l) - buf) if d == "long" else (max(z.top, c.h) + buf)
-        target, kind = self._target(d, i, entry)
         risk = abs(entry - stop)
+        if risk <= 0:
+            return None
+        if self.cfg.target_mode == "htf":
+            target, kind = self._target_htf(d, entry, risk, i)
+        else:
+            target, kind = self._target(d, i, entry)
         if target is None or risk <= 0:
             return None
         if self.cfg.min_risk_pct and risk / entry * 100 < self.cfg.min_risk_pct:
@@ -396,6 +526,8 @@ class Engine:
         of = self._order_flow(d, i)
         if sum(bool(of[k]) for k in ("delta", "cvd_div", "absorption")) < cfg.cisd_of_min:
             return None
+        if not self._gate(d, c):
+            return None
 
         entry = c.c
         buf = cfg.stop_buffer_atr * atr
@@ -403,7 +535,10 @@ class Engine:
         risk = abs(entry - stop)
         if risk <= 0 or (cfg.min_risk_pct and risk / entry * 100 < cfg.min_risk_pct):
             return None
-        target, kind = self._target(d, i, entry)
+        if cfg.target_mode == "htf":
+            target, kind = self._target_htf(d, entry, risk, i)
+        else:
+            target, kind = self._target(d, i, entry)
         if target is None:
             return None
         rr = abs(target - entry) / risk

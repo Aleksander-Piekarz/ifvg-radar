@@ -2,7 +2,7 @@
 import os
 from dataclasses import dataclass
 
-TF_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600}
+TF_SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
 
 
 def _f(name: str, default: float) -> float:
@@ -54,6 +54,15 @@ class Config:
     cisd_v_max: int = _i("CISD_V_MAX", 6)  # max candles from the extreme to the CISD close (V, not a slow grind)
     cisd_v_leg_atr: float = _f("CISD_V_LEG_ATR", 1.5)  # min recovery from the extreme, in ATR
     cisd_body_atr: float = _f("CISD_BODY_ATR", 0.8)  # displacement candle: body >= this many ATR
+
+    # --- day-trade mode: higher-timeframe bias, sessions, trade budget, HTF targets ---
+    htf_tf: str = os.environ.get("HTF_TF", "4h")
+    htf_bias: str = os.environ.get("HTF_BIAS", "off")  # off | struct | ema | dol
+    htf_pivot_k: int = _i("HTF_PIVOT_K", 2)  # pivot width on the HTF chart
+    htf_ema: int = _i("HTF_EMA", 20)
+    sessions: str = os.environ.get("SESSIONS", "")  # UTC hours, e.g. "7-11,13-17" (empty = all day)
+    max_trades_day: int = _i("MAX_TRADES_DAY", 0)  # per UTC day, 0 = unlimited
+    target_mode: str = os.environ.get("TARGET_MODE", "ltf")  # ltf | htf (HTF swings / PDH-PDL, RR-aware)
 
     # --- notifications / integrations ---
     telegram_token: str = os.environ.get("TELEGRAM_TOKEN", "")

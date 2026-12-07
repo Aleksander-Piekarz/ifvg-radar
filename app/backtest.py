@@ -203,6 +203,14 @@ def main(argv=None) -> None:
     ap.add_argument("--strategy", default="ifvg,cisd", help="ifvg, cisd or ifvg,cisd")
     ap.add_argument("--min-risk-pct", type=float, default=0.0,
                     help="skip setups whose stop is closer than this %% of price (cost filter)")
+    ap.add_argument("--htf-tf", default="4h", choices=["1h", "4h", "1d"], help="timeframe of the bias")
+    ap.add_argument("--htf-bias", default="off", choices=["off", "struct", "ema", "dol"])
+    ap.add_argument("--sessions", default="", help='UTC hours, e.g. "7-11,13-17"')
+    ap.add_argument("--max-trades-day", type=int, default=0)
+    ap.add_argument("--target-mode", default="ltf", choices=["ltf", "htf"])
+    ap.add_argument("--min-rr", type=float, default=1.5)
+    ap.add_argument("--daytrade", action="store_true",
+                    help="compare day-trade variants: HTF bias, sessions, 1 trade/day, HTF targets")
     ap.add_argument("--max-hold", type=int, default=100)
     ap.add_argument("--fee-bps", type=float, default=5.0)
     ap.add_argument("--slip-bps", type=float, default=1.0)
@@ -222,8 +230,22 @@ def main(argv=None) -> None:
     print(f"{len(candles)} swiec {args.tf}, {len(candles) * tf / 86400:.0f} dni\n")
 
     base = Config(timeframe=args.tf, max_candles=1500, strategies=args.strategy,
-                  min_risk_pct=args.min_risk_pct)
+                  min_risk_pct=args.min_risk_pct, htf_tf=args.htf_tf, htf_bias=args.htf_bias,
+                  sessions=args.sessions, max_trades_day=args.max_trades_day,
+                  target_mode=args.target_mode, min_rr=args.min_rr)
     main_trades = report("pelny setup", candles, base, args)
+    if args.daytrade:
+        print("\nTryb day-trade (kazdy wariant osobno; patrz brutto avgR i n):")
+        nb = dataclasses.replace(base, htf_bias="off", sessions="", max_trades_day=0, target_mode="ltf")
+        report("referencja (bez biasu)", candles, nb, args)
+        for m in ("struct", "ema", "dol"):
+            report(f"bias {m} ({args.htf_tf})", candles, dataclasses.replace(nb, htf_bias=m), args)
+        sess = "7-11,13-17"
+        report(f"sesje {sess} UTC", candles, dataclasses.replace(nb, sessions=sess), args)
+        report("cele HTF (RR>=min)", candles, dataclasses.replace(nb, target_mode="htf"), args)
+        for m in ("struct", "ema", "dol"):
+            report(f"bias {m} + sesje + 1/dzien + cele HTF", candles,
+                   dataclasses.replace(nb, htf_bias=m, sessions=sess, max_trades_day=1, target_mode="htf"), args)
     if not args.no_compare:
         print("\nAblacja filtrow (czy order flow, sweep i plynnosc cokolwiek dodaja?):")
         if "ifvg" in args.strategy:
