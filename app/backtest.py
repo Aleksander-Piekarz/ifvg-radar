@@ -157,6 +157,15 @@ def stats(trades: list[Trade]) -> dict:
     }
 
 
+def monthly(trades: list[Trade]) -> str:
+    """Stability check: n / net R / gross avgR per calendar month (UTC)."""
+    by: dict[str, list[Trade]] = defaultdict(list)
+    for t in trades:
+        by[dt.datetime.fromtimestamp(t.t, dt.timezone.utc).strftime("%Y-%m")].append(t)
+    return " | ".join(f"{m}: n={len(ts)} net={sum(x.r for x in ts):+.1f}R brutto={sum(x.gross for x in ts) / len(ts):+.2f}"
+                      for m, ts in sorted(by.items()))
+
+
 def diag(trades: list[Trade]) -> str:
     """Where does the result come from: gross edge vs costs, stop size, exit reasons."""
     if not trades:
@@ -186,6 +195,8 @@ def report(name: str, candles: list[Candle], cfg: Config, args) -> list[Trade]:
     print(fmt(name + " [in-sample]", stats(ins)))
     print(fmt(name + " [OOS]", stats(oos)))
     print("    " + diag(trades))
+    if getattr(args, "monthly", False) and trades:
+        print("    miesiecznie: " + monthly(trades))
     kinds = sorted({t.kind for t in trades})
     if len(kinds) > 1:
         for k in kinds:
@@ -209,6 +220,7 @@ def main(argv=None) -> None:
     ap.add_argument("--max-trades-day", type=int, default=0)
     ap.add_argument("--target-mode", default="ltf", choices=["ltf", "htf"])
     ap.add_argument("--min-rr", type=float, default=1.5)
+    ap.add_argument("--monthly", action="store_true", help="print n / R per month for every variant")
     ap.add_argument("--daytrade", action="store_true",
                     help="compare day-trade variants: HTF bias, sessions, 1 trade/day, HTF targets")
     ap.add_argument("--max-hold", type=int, default=100)
