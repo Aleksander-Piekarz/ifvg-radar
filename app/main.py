@@ -4,7 +4,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -146,6 +146,16 @@ async def index():
 @app.get("/api/health")
 async def health():
     return {"ready": state.ready, "candles": len(state.engine.candles), "clients": len(state.clients)}
+
+
+@app.get("/api/signals")
+async def api_signals(since: int = 0, kind: str = "", limit: int = 100,
+                      x_api_key: str = Header(default="")):
+    """Pull API for scripts / n8n / bridges. Set API_KEY to require header X-API-Key."""
+    if state.cfg.api_key and x_api_key != state.cfg.api_key:
+        raise HTTPException(status_code=401, detail="bad api key")
+    sigs = [s.to_json() for s in state.engine.signals if s.t > since and (not kind or s.kind == kind)]
+    return {"symbol": state.cfg.symbol, "timeframe": state.cfg.timeframe, "signals": sigs[-max(1, min(limit, 500)):]}
 
 
 @app.get("/api/state")

@@ -54,6 +54,9 @@ class Signal:
     zone_bottom: float
     flags: dict = field(default_factory=dict)  # delta / cvd_div / absorption / sweep
     target_kind: str = ""  # swing | PDH | PDL
+    kind: str = "ifvg"  # ifvg | cisd
+    level: float = 0.0  # CISD level (open of the delivery run that got broken)
+    t_start: int = 0  # time of the first candle of that run
 
     def to_json(self) -> dict:
         return asdict(self)

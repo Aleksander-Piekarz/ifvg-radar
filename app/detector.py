@@ -12,6 +12,18 @@ Long setup (mirror image for short):
      closes bullish above the zone midpoint);
   5. order flow on the retest candle: >= OF_MIN of {delta, cvd_div, absorption};
   6. target = nearest unswept swing high / PDH above entry, RR >= MIN_RR.
+
+CISD (Change In State of Delivery, per the MTF material) - long, mirrored for short:
+  1. take the most recent run of bearish candles (the old "delivery"); the CISD level is the OPEN of
+     the first candle of that run;
+  2. the run made a new low versus the last CISD_LOOKBACK candles;
+  3. a candle CLOSES (body) above the level for the first time -> CISD, enter at that close;
+  4. POI (>= CISD_MIN_LIQ flags): the run's low grabbed liquidity (swept a swing low / PDL and came
+     back), tapped a swing low, or tapped an unfilled bullish FVG;
+  5. V-shape recovery with displacement (CISD_REQUIRE_DISP): the CISD close is at most CISD_V_MAX
+     candles after the extreme, >= CISD_V_LEG_ATR ATR above it, and a big-body candle (or a new
+     bullish FVG) sits in the recovery;
+  6. stop beyond the run's extreme, target = next unswept liquidity, RR >= MIN_RR.
 """
 from typing import Optional
 
@@ -102,6 +114,8 @@ class Engine:
         if i - self.base >= 2:
             new_signals = self._update_zones(i)
             self._detect_fvg(i)
+            if "cisd" in self.cfg.strategies:
+                new_signals += self._cisd(i)
 
         # trim memory
         extra = len(self.candles) - self.cfg.max_candles
@@ -156,7 +170,7 @@ class Engine:
             if (z.direction == "long" and c.c < z.bottom) or (z.direction == "short" and c.c > z.top):
                 z.state, z.t_end = "dead", c.t  # zone failed
                 continue
-            if self._is_retest(z, c):
+            if "ifvg" in self.cfg.strategies and self._is_retest(z, c):
                 # overlapping zones can all be retested by the same candle: one signal per
                 # direction per candle is enough
                 if any(s.direction == z.direction for s in out):
@@ -269,10 +283,138 @@ class Engine:
         risk = abs(entry - stop)
         if target is None or risk <= 0:
             return None
+        if self.cfg.min_risk_pct and risk / entry * 100 < self.cfg.min_risk_pct:
+            return None
         rr = abs(target - entry) / risk
         if rr < self.cfg.min_rr:
             return None
         sig = Signal(self._sid, z.id, d, c.t, entry, stop, target, round(rr, 2),
                      z.top, z.bottom, flags, kind)
         self._sid += 1
+        return sig
+
+    # ------------------------------------------------------------------ CISD
+    def _cisd(self, i: int) -> list[Signal]:
+        if i - self.base < self.cfg.cisd_lookback + 3:
+            return []
+        out = []
+        for d in ("long", "short"):
+            sig = self._cisd_check(d, i)
+            if sig:
+                out.append(sig)
+        return out
+
+    def _liquidity(self, d: str, ext: float, s: int, atr: float) -> dict:
+        """POI of a CISD: what did the run's extreme `ext` (run starting at index s) grab or tap?"""
+        cfg, long = self.cfg, d == "long"
+        k = cfg.pivot_k
+        tol = cfg.cisd_tap_atr * atr
+        swing = tap = False
+        for p in range(max(self.base + k, s - cfg.cisd_pool_lookback), s - k):
+            if long and self._pivot_low(p):
+                lvl = self.at(p).l
+                if ext < lvl:
+                    swing = True  # grab: the swing low was taken
+                    break
+                tap = tap or ext <= lvl + tol  # tap: ended right at the swing low
+            elif not long and self._pivot_high(p):
+                lvl = self.at(p).h
+                if ext > lvl:
+                    swing = True
+                    break
+                tap = tap or ext >= lvl - tol
+        lv = self.levels()
+        pd = bool(lv["pdl"] and ext < lv["pdl"]) if long else bool(lv["pdh"] and ext > lv["pdh"])
+        fvg = False
+        for z in self.zones:
+            if z.state != "fvg" or z.idx_formed >= s:
+                continue
+            tol = 0.25 * (z.top - z.bottom)
+            if long and z.kind == "bull" and z.bottom - tol <= ext <= z.top:
+                fvg = True
+            if not long and z.kind == "bear" and z.bottom <= ext <= z.top + tol:
+                fvg = True
+        return {"swept_swing": swing, "at_swing": tap and not swing, "swept_pd": pd, "in_fvg": fvg}
+
+    def _cisd_check(self, d: str, i: int) -> Optional[Signal]:
+        cfg = self.cfg
+        c = self.at(i)
+        long = d == "long"
+
+        def old_delivery(x: Candle) -> bool:  # the delivery that is being changed
+            return x.c < x.o if long else x.c > x.o
+
+        e = next((j for j in range(i - 1, max(self.base, i - cfg.cisd_max_back) - 1, -1)
+                  if old_delivery(self.at(j))), None)
+        if e is None:
+            return None
+        s = e
+        while s - 1 >= self.base and old_delivery(self.at(s - 1)):
+            s -= 1
+        level = self.at(s).o
+
+        # first body close through the level
+        if not ((c.c > level) if long else (c.c < level)):
+            return None
+        if any(((self.at(j).c > level) if long else (self.at(j).c < level)) for j in range(e + 1, i)):
+            return None  # already triggered by an earlier candle
+
+        # the run must have made a new extreme versus the lookback window
+        lo = max(self.base, s - cfg.cisd_lookback)
+        if long:
+            ext = min(self.at(j).l for j in range(s, i + 1))
+            new_ext = not (lo < s and ext > min(self.at(j).l for j in range(lo, s)))
+        else:
+            ext = max(self.at(j).h for j in range(s, i + 1))
+            new_ext = not (lo < s and ext < max(self.at(j).h for j in range(lo, s)))
+
+        atr = self.atr(i)
+        if atr <= 0:
+            return None
+        liq = self._liquidity(d, ext, s, atr)
+        n_liq = sum(liq.values())
+        if n_liq < cfg.cisd_min_liq:
+            return None
+        if not new_ext and not (liq["at_swing"] or liq["in_fvg"]):
+            return None  # no new extreme and no POI tap
+
+        # V-shape recovery + displacement
+        idx_ext = (min(range(s, i + 1), key=lambda j: self.at(j).l) if long
+                   else max(range(s, i + 1), key=lambda j: self.at(j).h))
+        bars = i - idx_ext
+        leg = (c.c - ext) if long else (ext - c.c)
+        big_body = any(
+            abs(self.at(j).c - self.at(j).o) >= cfg.cisd_body_atr * atr
+            and ((self.at(j).c > self.at(j).o) if long else (self.at(j).c < self.at(j).o))
+            for j in range(idx_ext, i + 1))
+        new_fvg = any(z.kind == ("bull" if long else "bear") and z.idx_formed > idx_ext for z in self.zones)
+        disp = big_body or new_fvg
+        v_shape = bars <= cfg.cisd_v_max and leg >= cfg.cisd_v_leg_atr * atr
+        if cfg.cisd_require_disp and not (disp and v_shape):
+            return None
+
+        of = self._order_flow(d, i)
+        if sum(bool(of[k]) for k in ("delta", "cvd_div", "absorption")) < cfg.cisd_of_min:
+            return None
+
+        entry = c.c
+        buf = cfg.stop_buffer_atr * atr
+        stop = ext - buf if long else ext + buf
+        risk = abs(entry - stop)
+        if risk <= 0 or (cfg.min_risk_pct and risk / entry * 100 < cfg.min_risk_pct):
+            return None
+        target, kind = self._target(d, i, entry)
+        if target is None:
+            return None
+        rr = abs(target - entry) / risk
+        if rr < cfg.min_rr:
+            return None
+
+        sig = Signal(self._sid, -1, d, c.t, entry, stop, target, round(rr, 2),
+                     level if long else ext, ext if long else level,
+                     {**of, **liq, "n_liq": n_liq, "disp": disp, "v_shape": v_shape,
+                      "v_leg_atr": round(leg / atr, 2), "v_bars": bars},
+                     kind, kind="cisd", level=level, t_start=self.at(s).t)
+        self._sid += 1
+        self.signals.append(sig)
         return sig

@@ -27,7 +27,7 @@ def build(sweep_low=95.8, retest_v=30.0, retest_delta=12.0, inv_close=99.6, mirr
         (98.2, 99.8, 98.0, inv_close, 18, 8),        # 24  closes above 98.8 -> inversion (IFVG)
         (98.9, 99.9, 98.6, 99.7, retest_v, retest_delta),  # 25  retest + rejection
     ]
-    eng = Engine(Config(of_min=2, min_rr=1.5, require_sweep=True))
+    eng = Engine(Config(strategies="ifvg", of_min=2, min_rr=1.5, require_sweep=True))
     sigs = []
     for k, (o, h, l, c, v, d) in enumerate(rows):
         if mirror:

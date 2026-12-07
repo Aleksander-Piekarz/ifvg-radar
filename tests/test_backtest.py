@@ -24,24 +24,24 @@ def _setup(extra):
 
 def test_take_profit():
     candles, sig = _setup([(104.5, 99.5, 104.0)])
-    tr = backtest.simulate(candles, Config())
+    tr = backtest.simulate(candles, Config(strategies="ifvg"))
     assert len(tr) == 1 and tr[0].reason == "tp" and abs(tr[0].r - sig.rr) < 0.05
 
 
 def test_stop_loss():
     candles, sig = _setup([(99.8, 96.0, 96.5)])
-    tr = backtest.simulate(candles, Config())
+    tr = backtest.simulate(candles, Config(strategies="ifvg"))
     assert tr[0].reason == "sl" and -1.1 < tr[0].r < -0.99
 
 
 def test_tie_goes_to_stop():
     candles, _ = _setup([(104.5, 96.0, 100.0)])  # both SL and TP inside one candle
-    assert backtest.simulate(candles, Config())[0].reason == "sl"
+    assert backtest.simulate(candles, Config(strategies="ifvg"))[0].reason == "sl"
 
 
 def test_timeout_marks_to_market():
     candles, _ = _setup([(100.5, 99.5, 100.2)] * 5)
-    tr = backtest.simulate(candles, Config(), max_hold=3)
+    tr = backtest.simulate(candles, Config(strategies="ifvg"), max_hold=3)
     assert tr[0].reason == "timeout" and 0 < tr[0].r < 1
 
 
@@ -68,6 +68,6 @@ def test_resample():
 def test_smoke_on_mock_history():
     cfg = Config(feed="mock", history_candles=2500)
     closed, _ = asyncio.run(MockFeed(cfg).history())
-    trades = backtest.simulate(closed, Config())
+    trades = backtest.simulate(closed, Config(strategies="ifvg"))
     st = backtest.stats(trades)
     assert st["n"] >= 0  # must simply run end-to-end without error

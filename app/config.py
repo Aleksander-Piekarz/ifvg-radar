@@ -40,9 +40,28 @@ class Config:
     min_rr: float = _f("MIN_RR", 1.5)
     stop_buffer_atr: float = _f("STOP_BUFFER_ATR", 0.1)
 
-    # --- notifications ---
+    min_risk_pct: float = _f("MIN_RISK_PCT", 0.0)  # skip setups whose stop is closer than this % of price
+
+    # --- strategies ---
+    strategies: str = os.environ.get("STRATEGIES", "ifvg,cisd")  # comma separated: ifvg, cisd
+    cisd_lookback: int = _i("CISD_LOOKBACK", 20)  # run must make a new extreme vs this many candles
+    cisd_max_back: int = _i("CISD_MAX_BACK", 8)  # how many candles back the old delivery may end
+    cisd_pool_lookback: int = _i("CISD_POOL_LOOKBACK", 60)  # how far back swing pools count as liquidity
+    cisd_min_liq: int = _i("CISD_MIN_LIQ", 1)  # liquidity flags required (swing sweep, PDH/PDL, FVG tap)
+    cisd_of_min: int = _i("CISD_OF_MIN", 0)  # order-flow flags required (0 = only recorded)
+    cisd_tap_atr: float = _f("CISD_TAP_ATR", 0.25)  # swing level counts as POI if the run ends within this many ATR of it
+    cisd_require_disp: bool = _b("CISD_REQUIRE_DISP", True)  # V-shape recovery + displacement are mandatory
+    cisd_v_max: int = _i("CISD_V_MAX", 6)  # max candles from the extreme to the CISD close (V, not a slow grind)
+    cisd_v_leg_atr: float = _f("CISD_V_LEG_ATR", 1.5)  # min recovery from the extreme, in ATR
+    cisd_body_atr: float = _f("CISD_BODY_ATR", 0.8)  # displacement candle: body >= this many ATR
+
+    # --- notifications / integrations ---
     telegram_token: str = os.environ.get("TELEGRAM_TOKEN", "")
     telegram_chat_id: str = os.environ.get("TELEGRAM_CHAT_ID", "")
+
+    webhook_url: str = os.environ.get("WEBHOOK_URL", "")
+    webhook_secret: str = os.environ.get("WEBHOOK_SECRET", "")  # HMAC-SHA256 of the body -> X-Signature
+    api_key: str = os.environ.get("API_KEY", "")  # protects /api/signals (header X-API-Key)
 
     data_dir: str = os.environ.get("DATA_DIR", "./data")
 

@@ -109,11 +109,13 @@
         const chip = (k, label) => `<span class="chip ${f[k] ? 'on' : ''}">${label}</span>`;
         return `<div class="sig" data-t="${s.t}">
           <div class="h"><span class="${s.direction}">${s.direction === 'long' ? '▲ LONG' : '▼ SHORT'}</span>
-            <span>RR ${s.rr}</span></div>
+            <span>${s.kind === 'cisd' ? 'CISD' : 'IFVG'} · RR ${s.rr}</span></div>
           <div style="color:#7d8896">${loc(s.t).toLocaleString('pl-PL', { dateStyle: 'short', timeStyle: 'short' })}</div>
           <div class="g"><div>wejście<b>${fmtNum(s.entry)}</b></div><div>SL<b>${fmtNum(s.stop)}</b></div>
             <div>TP (${s.target_kind})<b>${fmtNum(s.target)}</b></div></div>
-          <div>${chip('sweep', 'sweep')}${chip('delta', 'delta')}${chip('cvd_div', 'CVD div')}${chip('absorption', 'absorpcja')}</div>
+          <div>${s.kind === 'cisd'
+            ? chip('swept_swing', 'grab swing') + chip('at_swing', 'tap swing') + chip('swept_pd', 'PDH/PDL') + chip('in_fvg', 'FVG') + chip('v_shape', 'V') + chip('disp', 'displacement') + chip('delta', 'delta') + chip('cvd_div', 'CVD div') + chip('absorption', 'absorpcja')
+            : chip('sweep', 'sweep') + chip('delta', 'delta') + chip('cvd_div', 'CVD div') + chip('absorption', 'absorpcja')}</div>
         </div>`;
       }).join('');
       box.querySelectorAll('.sig').forEach((el) => el.addEventListener('click', () => {

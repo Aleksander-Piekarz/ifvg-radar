@@ -1,6 +1,6 @@
 """Backtest of the IFVG engine on Binance 1m klines (they carry taker-buy volume, so delta is exact).
 
-    python -m app.backtest --symbol BTCUSDT --tf 5m --start 2026-06-01 --end 2026-11-30
+    python -m app.backtest --symbol BTCUSDT --tf 5m --start 2026-06-01 --end 2026-11-30 [--strategy cisd]
 
 Data comes from data.binance.vision (daily USD-M futures klines, cached in DATA_DIR/cache) and is
 resampled to --tf. The *same* Engine as the live app generates the signals.
@@ -93,6 +93,9 @@ class Trade:
     r: float  # result in R, after costs
     reason: str  # tp | sl | timeout
     flags: dict
+    kind: str = "ifvg"
+    gross: float = 0.0  # result in R before costs
+    risk_pct: float = 0.0  # stop distance as % of price
 
 
 def simulate(candles: list[Candle], cfg: Config, max_hold=100, fee_bps=5.0, slip_bps=1.0,
@@ -127,7 +130,8 @@ def simulate(candles: list[Candle], cfg: Config, max_hold=100, fee_bps=5.0, slip
             move = (candles[end].c - s.entry) if long else (s.entry - candles[end].c)
             result = move / risk
         cost = 2 * (fee_bps + slip_bps) / 1e4 * s.entry / risk
-        trades.append(Trade(s.t, s.direction, s.entry, result - cost, reason, s.flags))
+        trades.append(Trade(s.t, s.direction, s.entry, result - cost, reason, s.flags,
+                            s.kind, result, risk / s.entry * 100))
         busy_until = end
     return trades
 
@@ -153,6 +157,19 @@ def stats(trades: list[Trade]) -> dict:
     }
 
 
+def diag(trades: list[Trade]) -> str:
+    """Where does the result come from: gross edge vs costs, stop size, exit reasons."""
+    if not trades:
+        return ""
+    n = len(trades)
+    gross = sum(t.gross for t in trades) / n
+    net = sum(t.r for t in trades) / n
+    risk = sum(t.risk_pct for t in trades) / n
+    ex = {k: sum(1 for t in trades if t.reason == k) for k in ("tp", "sl", "timeout")}
+    return (f"brutto avgR={gross:+.3f}  koszty={gross - net:.3f}R/trans.  sredni stop={risk:.2f}% ceny  "
+            f"wyjscia: TP={ex['tp']} SL={ex['sl']} timeout={ex['timeout']}")
+
+
 def fmt(name: str, st: dict) -> str:
     if st["n"] == 0:
         return f"{name:<28} brak transakcji"
@@ -168,6 +185,11 @@ def report(name: str, candles: list[Candle], cfg: Config, args) -> list[Trade]:
     print(fmt(name + " [all]", stats(trades)))
     print(fmt(name + " [in-sample]", stats(ins)))
     print(fmt(name + " [OOS]", stats(oos)))
+    print("    " + diag(trades))
+    kinds = sorted({t.kind for t in trades})
+    if len(kinds) > 1:
+        for k in kinds:
+            print(fmt("  - tylko " + k, stats([t for t in trades if t.kind == k])))
     return trades
 
 
@@ -178,6 +200,9 @@ def main(argv=None) -> None:
     ap.add_argument("--tf", default="5m", choices=list(TF_SECONDS))
     ap.add_argument("--start", required=True, help="YYYY-MM-DD")
     ap.add_argument("--end", required=True, help="YYYY-MM-DD (inclusive)")
+    ap.add_argument("--strategy", default="ifvg,cisd", help="ifvg, cisd or ifvg,cisd")
+    ap.add_argument("--min-risk-pct", type=float, default=0.0,
+                    help="skip setups whose stop is closer than this %% of price (cost filter)")
     ap.add_argument("--max-hold", type=int, default=100)
     ap.add_argument("--fee-bps", type=float, default=5.0)
     ap.add_argument("--slip-bps", type=float, default=1.0)
@@ -196,13 +221,23 @@ def main(argv=None) -> None:
         sys.exit("Za malo danych (sprawdz daty i dostep do data.binance.vision).")
     print(f"{len(candles)} swiec {args.tf}, {len(candles) * tf / 86400:.0f} dni\n")
 
-    base = Config(timeframe=args.tf, max_candles=1500)
+    base = Config(timeframe=args.tf, max_candles=1500, strategies=args.strategy,
+                  min_risk_pct=args.min_risk_pct)
     main_trades = report("pelny setup", candles, base, args)
     if not args.no_compare:
-        print("\nAblacja filtrow (czy order flow i sweep cokolwiek dodaja?):")
-        report("bez order flow (OF_MIN=0)", candles, dataclasses.replace(base, of_min=0), args)
-        report("bez sweepa", candles, dataclasses.replace(base, require_sweep=False), args)
-        report("bez order flow i sweepa", candles, dataclasses.replace(base, of_min=0, require_sweep=False), args)
+        print("\nAblacja filtrow (czy order flow, sweep i plynnosc cokolwiek dodaja?):")
+        if "ifvg" in args.strategy:
+            ib = dataclasses.replace(base, strategies="ifvg")
+            report("IFVG bez order flow", candles, dataclasses.replace(ib, of_min=0), args)
+            report("IFVG bez sweepa", candles, dataclasses.replace(ib, require_sweep=False), args)
+        if "cisd" in args.strategy:
+            cb = dataclasses.replace(base, strategies="cisd")
+            report("CISD bez POI (MIN_LIQ=0)", candles, dataclasses.replace(cb, cisd_min_liq=0), args)
+            report("CISD bez displacement/V", candles, dataclasses.replace(cb, cisd_require_disp=False), args)
+            report("CISD bez POI i bez disp.", candles,
+                   dataclasses.replace(cb, cisd_min_liq=0, cisd_require_disp=False), args)
+            report("CISD + order flow (>=1 flaga)", candles, dataclasses.replace(cb, cisd_of_min=1), args)
+            report("CISD + plynnosc >=2 flagi", candles, dataclasses.replace(cb, cisd_min_liq=2), args)
 
     by = defaultdict(list)
     for t in main_trades:
