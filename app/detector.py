@@ -169,9 +169,9 @@ class Engine:
                 lo.append((p, h[p].l))
         return hi, lo
 
-    def bias(self) -> str:
+    def bias(self, mode: Optional[str] = None) -> str:
         """'long' | 'short' | 'neutral' from CLOSED higher-timeframe data only (no look-ahead)."""
-        mode = self.cfg.htf_bias
+        mode = mode or self.cfg.htf_bias
         if mode == "off":
             return "any"
         if mode == "struct":
@@ -276,8 +276,21 @@ class Engine:
                         break
         self.obs = [z for z in self.obs if z.state == "ob"][-12:]
 
+    def _rec(self, d: str, i: int, entry: float, c: Candle):
+        """Research mode: both target variants + the context needed to apply gates after the fact."""
+        tl, _ = self._target(d, i, entry)
+        tp, kp = self._target_pools(d, i, entry)
+        if tl is None and tp is None:
+            return None
+        target, kind = (tp, kp) if tp is not None else (tl, "swing")
+        h, wd, _k = self._local(c.t)
+        return target, kind, {"t_ltf": tl, "t_pools": tp, "hour": h, "wd": wd, "dkey": self._dkey(c.t),
+                              "b_struct": self.bias("struct"), "b_ema": self.bias("ema"), "b_dol": self.bias("dol")}
+
     def _gate(self, d: str, c: Candle) -> bool:
         cfg = self.cfg
+        if cfg.record:
+            return True
         if not self._in_session(c.t):
             return False
         if cfg.no_weekend and self._local(c.t)[1] >= 5:
@@ -538,6 +551,12 @@ class Engine:
             target, kind = self._target_pools(d, i, entry)
         else:
             target, kind = self._target(d, i, entry)
+        if self.cfg.record:
+            rec = self._rec(d, i, entry, c)
+            if rec is None:
+                return None
+            target, kind = rec[0], rec[1]
+            flags.update(rec[2])
         if target is None or risk <= 0:
             return None
         if self.cfg.min_risk_pct and risk / entry * 100 < self.cfg.min_risk_pct:
@@ -686,6 +705,12 @@ class Engine:
             target, kind = self._target_pools(d, i, entry)
         else:
             target, kind = self._target(d, i, entry)
+        xtra: dict = {}
+        if cfg.record:
+            rec = self._rec(d, i, entry, c)
+            if rec is None:
+                return None
+            target, kind, xtra = rec
         if target is None:
             return None
         rr = abs(target - entry) / risk
@@ -695,7 +720,7 @@ class Engine:
 
         sig = Signal(self._sid, -1, d, c.t, entry, stop, target, round(rr, 2),
                      level if long else ext, ext if long else level,
-                     {**of, **liq, "n_liq": n_liq, "disp": disp, "v_shape": v_shape,
+                     {**of, **liq, **xtra, "n_liq": n_liq, "disp": disp, "v_shape": v_shape,
                       "v_leg_atr": round(leg / atr, 2), "v_bars": bars},
                      kind, kind="cisd", level=level, t_start=self.at(s).t, tp2=tp2, tp3=tp3)
         self._sid += 1

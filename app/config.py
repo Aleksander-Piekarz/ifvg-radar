@@ -76,6 +76,8 @@ class Config:
     tp_q2: int = _i("TP_Q2", 30)
     move_be: bool = _b("MOVE_BE", True)
 
+    record: bool = False  # research mode: emit every candidate with all features, gates are applied later
+
     # --- notifications / integrations ---
     telegram_token: str = os.environ.get("TELEGRAM_TOKEN", "")
     telegram_chat_id: str = os.environ.get("TELEGRAM_CHAT_ID", "")
