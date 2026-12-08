@@ -13,6 +13,7 @@ from .config import Config
 from .detector import Engine
 from .feeds import make_feed
 from .notify import notify
+from . import replay
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -156,6 +157,30 @@ async def api_signals(since: int = 0, kind: str = "", limit: int = 100,
         raise HTTPException(status_code=401, detail="bad api key")
     sigs = [s.to_json() for s in state.engine.signals if s.t > since and (not kind or s.kind == kind)]
     return {"symbol": state.cfg.symbol, "timeframe": state.cfg.timeframe, "signals": sigs[-max(1, min(limit, 500)):]}
+
+
+@app.get("/learn")
+async def learn_page():
+    return FileResponse(os.path.join(HERE, "static", "learn.html"))
+
+
+@app.get("/api/replay")
+async def api_replay(symbol: str = "", tf: str = "", market: str = "", start: str = "", end: str = "",
+                     kinds: str = "ifvg,cisd"):
+    """History replay for the learning page: candles + every candidate setup with context and outcome."""
+    d0, d1 = replay.default_range()
+    try:
+        start_d = replay.parse_date(start) if start else d0
+        end_d = replay.parse_date(end) if end else d1
+        cache = os.path.join(os.environ.get("DATA_DIR", "./data"), "cache")
+        return await asyncio.to_thread(
+            replay.build, (symbol or state.cfg.symbol).upper(), market or state.cfg.market,
+            tf or state.cfg.timeframe, start_d, end_d, cache, kinds)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001  (network / data errors)
+        log.warning("replay failed: %r", e)
+        raise HTTPException(status_code=502, detail=f"data error: {e!r}")
 
 
 @app.get("/api/state")

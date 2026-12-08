@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IFVG Radar - nauka</title>
+<style>
+  :root { --bg:#0e1116; --panel:#151a22; --line:#232b36; --txt:#d5dbe3; --mut:#7d8896; --up:#26a69a; --dn:#ef5350; --acc:#f0b90b; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:13px/1.4 system-ui,Segoe UI,Roboto,sans-serif; }
+  #app { display:grid; grid-template-columns:1fr 340px; grid-template-rows:auto 1fr; height:100%; }
+  header { grid-column:1/3; display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:8px 14px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header b { font-size:15px; } header a { color:var(--mut); }
+  input,select,button { background:#1e2631; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:4px 8px; font:inherit; }
+  input[type=text] { width:92px; } button { cursor:pointer; } button:hover { border-color:#34404f; } button.pri { background:#2a3a55; }
+  label.f { color:var(--mut); white-space:nowrap; cursor:pointer; } label.f input { vertical-align:-2px; }
+  #charts { display:flex; flex-direction:column; min-width:0; position:relative; }
+  #main { position:relative; flex:3; min-height:0; }
+  #sub { flex:1; min-height:0; border-top:1px solid var(--line); }
+  #overlay { position:absolute; inset:0; pointer-events:none; z-index:5; }
+  #msg { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:9; background:#1e2631; border:1px solid var(--line); padding:6px 12px; border-radius:8px; display:none; }
+  aside { position:relative; background:var(--panel); border-left:1px solid var(--line); overflow:auto; padding:10px; }
+  aside h3 { margin:8px 0 6px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut); }
+  .filters { display:flex; flex-wrap:wrap; gap:4px 12px; }
+  .sig { border:1px solid var(--line); border-radius:6px; padding:7px 8px; margin-bottom:6px; cursor:pointer; background:#10151c; }
+  .sig:hover { border-color:#34404f; } .sig.sel { border-color:var(--acc); }
+  .sig .h { display:flex; justify-content:space-between; font-weight:600; }
+  .long { color:var(--up); } .short { color:var(--dn); }
+  .chip { display:inline-block; padding:0 6px; margin:2px 3px 0 0; border-radius:8px; font-size:11px; background:#16352f; color:var(--up); }
+  .mut { color:var(--mut); } .empty { color:var(--mut); padding:8px 0; }
+  .nav { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  #detail { border:1px solid var(--line); border-radius:6px; padding:8px; background:#10151c; margin-bottom:8px; }
+  #detail .k { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; margin:6px 0; color:var(--mut); }
+  #detail .k b { display:block; color:var(--txt); }
+  #detail p { margin:6px 0 0; color:var(--mut); }
+  .win { color:var(--up); font-weight:600; } .loss { color:var(--dn); font-weight:600; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <b>Nauka modeli</b><a href="/">← radar na żywo</a>
+    <input id="sym" type="text" value="BTCUSDT" list="syms"><datalist id="syms"><option>BTCUSDT</option><option>ETHUSDT</option><option>XAUUSDT</option><option>XAGUSDT</option></datalist>
+    <select id="tf"><option>1m</option><option>5m</option><option selected>15m</option><option>30m</option><option>1h</option><option>4h</option></select>
+    <input id="d0" type="date"> <input id="d1" type="date">
+    <button id="go" class="pri">Załaduj</button>
+    <label class="f"><input id="quiz" type="checkbox"> tryb quiz (ukryj, co było dalej)</label>
+    <label class="f"><input id="allfvg" type="checkbox"> wszystkie FVG</label>
+    <span id="status" class="mut"></span>
+  </header>
+  <div id="charts">
+    <div id="msg"></div>
+    <div id="main"><canvas id="overlay"></canvas></div>
+    <div id="sub"></div>
+  </div>
+  <aside>
+    <h3>Filtry</h3>
+    <div class="filters" id="filters"></div>
+    <h3>Wybrany setup</h3>
+    <div id="detail"><div class="empty">Wybierz setup z listy (lub użyj ← →).</div></div>
+    <div class="nav">
+      <button id="prev">← poprzedni</button><button id="next">następny →</button>
+      <button id="step" title="spacja">+1 świeca</button><button id="reveal">pokaż wynik</button>
+    </div>
+    <h3>Lista (<span id="count">0</span>)</h3>
+    <div id="list"><div class="empty">Ustaw symbol, timeframe i zakres, potem „Załaduj”.</div></div>
+  </aside>
+</div>
+<script src="/static/lightweight-charts.standalone.production.js"></script>
+<script src="/static/learn.js"></script>
+</body>
+</html>
