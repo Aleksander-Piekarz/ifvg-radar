@@ -42,15 +42,29 @@
     box.innerHTML = kinds.map(([id, l, on]) => `<label class="f"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${l}</label>`).join('') +
       '<div style="flex-basis:100%"></div><span class="mut">wymagaj:</span>' +
       FILTERS.map(([k, l]) => `<label class="f"><input type="checkbox" data-flag="${k}"> ${l}</label>`).join('') +
-      '<div style="flex-basis:100%"></div><label class="f">tylko wygrane/przegrane <select id="res"><option value="">wszystkie</option><option value="win">wygrane</option><option value="loss">przegrane</option></select></label>';
+      '<div style="flex-basis:100%"></div><label class="f">ocena <select id="grade"><option value="A" selected>tylko A</option><option value="AB">A + B</option><option value="all">wszystkie</option></select></label> <label class="f">min RR <select id="minrr"><option value="0">0</option><option value="1">1</option><option value="1.5" selected>1.5</option><option value="2">2</option></select></label> <label class="f">tylko wygrane/przegrane <select id="res"><option value="">wszystkie</option><option value="win">wygrane</option><option value="loss">przegrane</option></select></label>';
     box.addEventListener('change', applyFilters);
   }
+
+
+  // Grade: A = POI/sweep + (CISD: V-shape + displacement) + HTF bias agrees on structure AND EMA; B = same without the bias; C = rest.
+  const biasOk = (s, k) => s.flags && s.flags[k] === s.direction;
+  function grade(s) {
+    const f = s.flags || {};
+    const core = s.kind === 'cisd' ? (f.n_liq >= 1 && f.v_shape && f.disp) : !!f.sweep;
+    if (!core) return 'C';
+    return biasOk(s, 'b_struct') && biasOk(s, 'b_ema') ? 'A' : 'B';
+  }
+  const biasChips = (s) => [['b_struct', 'HTF struktura'], ['b_ema', 'HTF EMA']].map(([k, l]) =>
+    `<span class="chip ${biasOk(s, k) ? '' : 'bad'}">${biasOk(s, k) ? '✓' : '✗'} ${l}</span>`).join('');
 
   function applyFilters() {
     const need = [...document.querySelectorAll('[data-flag]:checked')].map((e) => e.dataset.flag);
     const ok = { cisd: $('k_cisd').checked, ifvg: $('k_ifvg').checked, long: $('d_long').checked, short: $('d_short').checked };
-    const res = $('res').value;
+    const res = $('res').value, gr = $('grade').value, mrr = Number($('minrr').value);
+    const rrOf = (s) => { const r = Math.abs(s.entry - s.stop); return r ? Math.abs(s.target - s.entry) / r : 0; };
     state.filtered = state.all.filter((s) => ok[s.kind] && ok[s.direction] && need.every((k) => s.flags && s.flags[k]) &&
+      (rrOf(s) >= mrr) && (gr === 'all' || (gr === 'A' ? grade(s) === 'A' : grade(s) !== 'C')) &&
       (!res || (s.outcome && (res === 'win' ? s.outcome.r > 0 : s.outcome.r <= 0))));
     state.sel = -1;
     renderList(); setMarkers(); renderDetail();
@@ -92,7 +106,7 @@
   }
 
   // ------------------------------------------------------------ list / detail
-  const chips = (s) => FILTERS.filter(([k]) => s.flags && s.flags[k]).map(([, l]) => `<span class="chip">${l}</span>`).join('');
+  const chips = (s) => `<span class="chip grade${grade(s)}">${grade(s)}</span>` + biasChips(s) + FILTERS.filter(([k]) => s.flags && s.flags[k]).map(([, l]) => `<span class="chip">${l}</span>`).join('');
   function renderList() {
     $('count').textContent = state.filtered.length;
     const box = $('list');

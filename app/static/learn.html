@@ -27,6 +27,7 @@
   .sig .h { display:flex; justify-content:space-between; font-weight:600; }
   .long { color:var(--up); } .short { color:var(--dn); }
   .chip { display:inline-block; padding:0 6px; margin:2px 3px 0 0; border-radius:8px; font-size:11px; background:#16352f; color:var(--up); }
+  .chip.bad { background:#3a1f22; color:var(--dn); } .chip.gradeA { background:#2b3a14; color:#b6e35a; font-weight:700; } .chip.gradeB { background:#3a3314; color:var(--acc); font-weight:700; } .chip.gradeC { background:#262b33; color:var(--mut); font-weight:700; }
   .mut { color:var(--mut); } .empty { color:var(--mut); padding:8px 0; }
   .nav { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin:6px 0; }
   #detail { border:1px solid var(--line); border-radius:6px; padding:8px; background:#10151c; margin-bottom:8px; }
@@ -56,6 +57,7 @@
   <aside>
     <h3>Filtry</h3>
     <div class="filters" id="filters"></div>
+    <div class="mut" style="margin-top:6px">Ocena: <b>A</b> = POI/sweep + V-shape + displacement (CISD) i zgodny trend HTF (struktura i EMA); <b>B</b> = to samo, ale kontra HTF; <b>C</b> = reszta.</div>
     <h3>Wybrany setup</h3>
     <div id="detail"><div class="empty">Wybierz setup z listy (lub użyj ← →).</div></div>
     <div class="nav">
