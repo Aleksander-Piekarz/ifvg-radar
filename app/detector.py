@@ -25,7 +25,9 @@ CISD (Change In State of Delivery, per the MTF material) - long, mirrored for sh
      bullish FVG) sits in the recovery;
   6. stop beyond the run's extreme, target = next unswept liquidity, RR >= MIN_RR.
 """
+from datetime import datetime, timezone
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from .config import TF_SECONDS, Config
 from .models import Candle, Signal, Zone
@@ -48,6 +50,14 @@ class Engine:
         self.htf: list[Candle] = []
         self._hcur: Optional[Candle] = None
         self._day_count: dict[int, int] = {}
+        self._tz = ZoneInfo(cfg.session_tz) if cfg.session_tz else None
+        self._lc: dict[int, tuple[int, int, int]] = {}
+        # Asia accumulation range (frozen high/low + index of the first sweep)
+        self._asia_in = False
+        self.asia_h = self.asia_l = self.asia_hf = self.asia_lf = None
+        self.asia_hs_idx = self.asia_ls_idx = None
+        self.asia_hs = self.asia_ls = False
+        self.obs: list[Zone] = []  # order blocks (not shown in the UI)
 
     # ------------------------------------------------------------------ helpers
     @property
@@ -114,6 +124,8 @@ class Engine:
         self.candles.append(c)
         i = self.last_idx
         self._htf_update(c)
+        self._asia_update(c, i)
+        self._ob_update(i)
 
         new_signals: list[Signal] = []
         if i - self.base >= 2:
@@ -193,21 +205,84 @@ class Engine:
             return "neutral"
         return "any"
 
+    def _local(self, t: int) -> tuple[int, int, int]:
+        """(hour, weekday 0=Mon, date key) in SESSION_TZ (UTC when empty); cached per quarter hour."""
+        key = t // 900
+        v = self._lc.get(key)
+        if v is None:
+            d = datetime.fromtimestamp(t, self._tz or timezone.utc)
+            v = (d.hour, d.weekday(), d.year * 10000 + d.month * 100 + d.day)
+            self._lc[key] = v
+        return v
+
+    def _dkey(self, t: int) -> int:
+        return self._local(t)[2] if self._tz else t // 86400
+
+    @staticmethod
+    def _in_hours(spec: str, h: int) -> bool:
+        for part in spec.split(","):
+            a, _, b = part.strip().partition("-")
+            if not (a and b):
+                continue
+            a, b = int(a), int(b) or 24
+            if (a <= h < b) if a < b else (h >= a or h < b):
+                return True
+        return False
+
     def _in_session(self, t: int) -> bool:
         if not self.cfg.sessions:
             return True
-        h = t // 3600 % 24
-        for part in self.cfg.sessions.split(","):
-            a, _, b = part.strip().partition("-")
-            if a and b and int(a) <= h < int(b):
-                return True
-        return False
+        return self._in_hours(self.cfg.sessions, self._local(t)[0])
+
+    def _asia_update(self, c: Candle, i: int) -> None:
+        if not self.cfg.asia_sess:
+            return
+        inside = self._in_hours(self.cfg.asia_sess, self._local(c.t)[0])
+        if inside and not self._asia_in:
+            self.asia_h, self.asia_l = c.h, c.l
+        elif inside:
+            self.asia_h, self.asia_l = max(self.asia_h, c.h), min(self.asia_l, c.l)
+        if not inside and self._asia_in:  # session just ended -> freeze the range
+            self.asia_hf, self.asia_lf = self.asia_h, self.asia_l
+            self.asia_hs = self.asia_ls = False
+            self.asia_hs_idx = self.asia_ls_idx = None
+        if not inside:
+            if self.asia_hf is not None and not self.asia_hs and c.h > self.asia_hf:
+                self.asia_hs, self.asia_hs_idx = True, i
+            if self.asia_lf is not None and not self.asia_ls and c.l < self.asia_lf:
+                self.asia_ls, self.asia_ls_idx = True, i
+        self._asia_in = inside
+
+    def _ob_update(self, i: int) -> None:
+        if not self.cfg.use_ob or i - self.base < 8:
+            return
+        c = self.at(i)
+        for z in self.obs:  # mitigation first, then new blocks (same order as the Pine script)
+            if z.state == "ob" and ((z.kind == "bull" and c.c < z.bottom) or (z.kind == "bear" and c.c > z.top)):
+                z.state = "dead"
+        atr = self.atr(i)
+        if atr <= 0:
+            return
+        body = abs(c.c - c.o)
+        hi5 = max(self.at(j).h for j in range(i - 5, i))
+        lo5 = min(self.at(j).l for j in range(i - 5, i))
+        for kind, cond, opp in (("bull", c.c > c.o and c.c > hi5, lambda x: x.c < x.o),
+                                ("bear", c.c < c.o and c.c < lo5, lambda x: x.c > x.o)):
+            if cond and body >= self.cfg.ob_disp_atr * atr:
+                for j in range(i - 1, max(self.base, i - 20) - 1, -1):
+                    if opp(self.at(j)):
+                        x = self.at(j)
+                        self.obs.append(Zone(-1, kind, x.h, x.l, x.t, j, "ob", kind))
+                        break
+        self.obs = [z for z in self.obs if z.state == "ob"][-12:]
 
     def _gate(self, d: str, c: Candle) -> bool:
         cfg = self.cfg
         if not self._in_session(c.t):
             return False
-        if cfg.max_trades_day and self._day_count.get(c.t // 86400, 0) >= cfg.max_trades_day:
+        if cfg.no_weekend and self._local(c.t)[1] >= 5:
+            return False
+        if cfg.max_trades_day and self._day_count.get(self._dkey(c.t), 0) >= cfg.max_trades_day:
             return False
         b = self.bias()
         return b == "any" or b == d
@@ -216,7 +291,7 @@ class Engine:
         """Count emitted signals per UTC day; if two fire on the same candle, keep only what fits."""
         if not sigs:
             return sigs
-        day = c.t // 86400
+        day = self._dkey(c.t)
         cap = self.cfg.max_trades_day
         keep = sigs if not cap else sigs[:max(0, cap - self._day_count.get(day, 0))]
         for s in sigs[len(keep):]:
@@ -224,6 +299,56 @@ class Engine:
                 self.signals.remove(s)
         self._day_count[day] = self._day_count.get(day, 0) + len(keep)
         return keep
+
+    def _ladder(self, d: str, entry: float, risk: float, tp1: float) -> tuple[float, float]:
+        if self.cfg.exit_mode != "ladder":
+            return 0.0, 0.0
+        if d == "long":
+            tp2 = max(entry + self.cfg.tp2_r * risk, tp1)
+            return tp2, max(entry + self.cfg.tp3_r * risk, tp2)
+        tp2 = min(entry - self.cfg.tp2_r * risk, tp1)
+        return tp2, min(entry - self.cfg.tp3_r * risk, tp2)
+
+    def _target_pools(self, d: str, i: int, entry: float) -> tuple[Optional[float], str]:
+        """Nearest unswept liquidity of ANY pool: LTF swings, PDH/PDL, HTF pivots, Asia range."""
+        long = d == "long"
+        cands: list[tuple[float, str]] = []
+        t, k = self._target(d, i, entry)
+        if t is not None:
+            cands.append((t, k))
+        if self.cfg.htf_pools:
+            hi, lo = self._htf_pivots()
+            for p, px in (hi if long else lo):
+                later = self.htf[p + 1:] + ([self._hcur] if self._hcur else [])
+                if long and px > entry and all(x.h < px for x in later):
+                    cands.append((px, "htf-swing"))
+                if not long and px < entry and all(x.l > px for x in later):
+                    cands.append((px, "htf-swing"))
+        if self.cfg.asia_sess:
+            if long and self.asia_hf is not None and not self.asia_hs and self.asia_hf > entry:
+                cands.append((self.asia_hf, "Asia"))
+            if not long and self.asia_lf is not None and not self.asia_ls and self.asia_lf < entry:
+                cands.append((self.asia_lf, "Asia"))
+        if not cands:
+            return None, ""
+        return min(cands, key=lambda x: abs(x[0] - entry))
+
+    def _htf_grab(self, d: str, ext: float, s: int) -> bool:
+        """Did the run starting at index s take an HTF pivot that was still unswept when the run began?"""
+        long = d == "long"
+        sec, k = TF_SECONDS[self.cfg.htf_tf], self.cfg.htf_pivot_k
+        t_s = self.at(s).t
+        hi, lo = self._htf_pivots()
+        for p, px in (lo if long else hi):
+            if self.htf[p + k].t + sec > t_s:  # pivot not confirmed yet when the run began
+                continue
+            if (long and ext >= px) or (not long and ext <= px):
+                continue
+            t_p = self.htf[p].t
+            before = [self.at(j) for j in range(self.base, s) if self.at(j).t >= t_p]
+            if all((x.l >= px) if long else (x.h <= px) for x in before):
+                return True
+        return False
 
     def _target_htf(self, d: str, entry: float, risk: float, i: int) -> tuple[Optional[float], str]:
         """Nearest unswept HTF swing / PDH-PDL that gives RR >= MIN_RR (not just the nearest level)."""
@@ -409,6 +534,8 @@ class Engine:
             return None
         if self.cfg.target_mode == "htf":
             target, kind = self._target_htf(d, entry, risk, i)
+        elif self.cfg.target_mode == "pools":
+            target, kind = self._target_pools(d, i, entry)
         else:
             target, kind = self._target(d, i, entry)
         if target is None or risk <= 0:
@@ -418,8 +545,9 @@ class Engine:
         rr = abs(target - entry) / risk
         if rr < self.cfg.min_rr:
             return None
+        tp2, tp3 = self._ladder(d, entry, risk, target)
         sig = Signal(self._sid, z.id, d, c.t, entry, stop, target, round(rr, 2),
-                     z.top, z.bottom, flags, kind)
+                     z.top, z.bottom, flags, kind, tp2=tp2, tp3=tp3)
         self._sid += 1
         return sig
 
@@ -443,13 +571,13 @@ class Engine:
         for p in range(max(self.base + k, s - cfg.cisd_pool_lookback), s - k):
             if long and self._pivot_low(p):
                 lvl = self.at(p).l
-                if ext < lvl:
-                    swing = True  # grab: the swing low was taken
+                if ext < lvl and all(self.at(j).l >= lvl for j in range(p + 1, s)):
+                    swing = True  # grab: a still-unswept swing low was taken
                     break
                 tap = tap or ext <= lvl + tol  # tap: ended right at the swing low
             elif not long and self._pivot_high(p):
                 lvl = self.at(p).h
-                if ext > lvl:
+                if ext > lvl and all(self.at(j).h <= lvl for j in range(p + 1, s)):
                     swing = True
                     break
                 tap = tap or ext >= lvl - tol
@@ -464,7 +592,24 @@ class Engine:
                 fvg = True
             if not long and z.kind == "bear" and z.bottom <= ext <= z.top + tol:
                 fvg = True
-        return {"swept_swing": swing, "at_swing": tap and not swing, "swept_pd": pd, "in_fvg": fvg}
+        out = {"swept_swing": swing, "at_swing": tap and not swing, "swept_pd": pd, "in_fvg": fvg}
+        if cfg.htf_pools:
+            out["swept_htf"] = self._htf_grab(d, ext, s)
+        if cfg.asia_sess:
+            idx = self.asia_ls_idx if long else self.asia_hs_idx
+            out["swept_asia"] = idx is not None and idx >= s
+        if cfg.use_ob:
+            ob = False
+            for z in self.obs:
+                if z.state != "ob" or z.idx_formed >= s:
+                    continue
+                tl = 0.25 * (z.top - z.bottom)
+                if long and z.kind == "bull" and z.bottom - tl <= ext <= z.top:
+                    ob = True
+                if not long and z.kind == "bear" and z.bottom <= ext <= z.top + tl:
+                    ob = True
+            out["in_ob"] = ob
+        return out
 
     def _cisd_check(self, d: str, i: int) -> Optional[Signal]:
         cfg = self.cfg
@@ -537,6 +682,8 @@ class Engine:
             return None
         if cfg.target_mode == "htf":
             target, kind = self._target_htf(d, entry, risk, i)
+        elif cfg.target_mode == "pools":
+            target, kind = self._target_pools(d, i, entry)
         else:
             target, kind = self._target(d, i, entry)
         if target is None:
@@ -544,12 +691,13 @@ class Engine:
         rr = abs(target - entry) / risk
         if rr < cfg.min_rr:
             return None
+        tp2, tp3 = self._ladder(d, entry, risk, target)
 
         sig = Signal(self._sid, -1, d, c.t, entry, stop, target, round(rr, 2),
                      level if long else ext, ext if long else level,
                      {**of, **liq, "n_liq": n_liq, "disp": disp, "v_shape": v_shape,
                       "v_leg_atr": round(leg / atr, 2), "v_bars": bars},
-                     kind, kind="cisd", level=level, t_start=self.at(s).t)
+                     kind, kind="cisd", level=level, t_start=self.at(s).t, tp2=tp2, tp3=tp3)
         self._sid += 1
         self.signals.append(sig)
         return sig

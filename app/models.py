@@ -57,6 +57,8 @@ class Signal:
     kind: str = "ifvg"  # ifvg | cisd
     level: float = 0.0  # CISD level (open of the delivery run that got broken)
     t_start: int = 0  # time of the first candle of that run
+    tp2: float = 0.0  # ladder exits (0 = single target)
+    tp3: float = 0.0
 
     def to_json(self) -> dict:
         return asdict(self)

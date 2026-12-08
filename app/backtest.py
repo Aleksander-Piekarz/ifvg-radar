@@ -75,13 +75,25 @@ def resample(c1m: list[Candle], tf: int) -> list[Candle]:
     return out
 
 
-def load(sym, market, start: dt.date, end: dt.date, tf: int, cache: str) -> list[Candle]:
+def load1m(sym, market, start: dt.date, end: dt.date, cache: str) -> list[Candle]:
     c1m: list[Candle] = []
     d = start
     while d <= end:
         c1m += fetch_day(sym, market, d, cache)
         d += dt.timedelta(days=1)
-    return resample(c1m, tf)
+    return c1m
+
+
+def load(sym, market, start: dt.date, end: dt.date, tf: int, cache: str) -> list[Candle]:
+    return resample(load1m(sym, market, start, end, cache), tf)
+
+
+# mirror of the Pine script "Radar SMC v1.2" (defaults); commission 0.05% per side -> fee 5 bps, no slippage
+PINE = dict(strategies="cisd", session_tz="America/New_York", sessions="2-11", asia_sess="20-24",
+            no_weekend=True, max_trades_day=1, htf_tf="1h", htf_pivot_k=3, htf_pools=True, use_ob=True,
+            target_mode="pools", exit_mode="ladder", min_rr=1.5, pivot_k=3, cisd_max_back=8, cisd_v_max=6,
+            cisd_v_leg_atr=1.5, cisd_body_atr=0.8, stop_buffer_atr=0.1, min_fvg_atr=0.3, cisd_tap_atr=0.0,
+            cisd_min_liq=1, cisd_require_disp=True, cisd_of_min=0, zone_max_age=100, min_risk_pct=0.0)
 
 
 # ------------------------------------------------------------------ simulation
@@ -96,6 +108,44 @@ class Trade:
     kind: str = "ifvg"
     gross: float = 0.0  # result in R before costs
     risk_pct: float = 0.0  # stop distance as % of price
+
+
+def ladder_exit(candles: list[Candle], k: int, s: Signal, max_hold: int, cfg: Config) -> tuple[float, str, int]:
+    """TP1/TP2/TP3 with partial closes; after TP1 the stop moves to entry (from the NEXT candle).
+    SL wins ties inside a candle. Remaining legs are closed at the close of the last candle (timeout)."""
+    long = s.direction == "long"
+    risk = abs(s.entry - s.stop)
+    q1, q2 = cfg.tp_q1 / 100, cfg.tp_q2 / 100
+    q = [q1, q2, 1 - q1 - q2]
+    tps = [s.target, s.tp2, s.tp3]
+    alive = [True, True, True]
+    stop, be, total = s.stop, False, 0.0
+    end = min(k + max_hold, len(candles) - 1)
+    reason, j_exit = "timeout", end
+    for j in range(k + 1, end + 1):
+        c = candles[j]
+        if (c.l <= stop) if long else (c.h >= stop):
+            r_stop = ((stop - s.entry) if long else (s.entry - stop)) / risk
+            total += sum(q[n] for n in range(3) if alive[n]) * r_stop
+            alive = [False] * 3
+            reason, j_exit = ("be" if be else "sl"), j
+            break
+        hit1 = False
+        for n in range(3):
+            if alive[n] and ((c.h >= tps[n]) if long else (c.l <= tps[n])):
+                total += q[n] * abs(tps[n] - s.entry) / risk
+                alive[n] = False
+                hit1 = hit1 or n == 0
+        if hit1 and cfg.move_be:
+            stop, be = s.entry, True
+        if not any(alive):
+            reason, j_exit = "tp", j
+            break
+    if any(alive):
+        move = (candles[end].c - s.entry) if long else (s.entry - candles[end].c)
+        total += sum(q[n] for n in range(3) if alive[n]) * move / risk
+        reason, j_exit = "timeout", end
+    return total, reason, j_exit
 
 
 def simulate(candles: list[Candle], cfg: Config, max_hold=100, fee_bps=5.0, slip_bps=1.0,
@@ -116,7 +166,9 @@ def simulate(candles: list[Candle], cfg: Config, max_hold=100, fee_bps=5.0, slip
         risk = abs(s.entry - s.stop)
         long = s.direction == "long"
         result, reason, end = None, "timeout", min(k + max_hold, len(candles) - 1)
-        for j in range(k + 1, end + 1):
+        if s.tp2:
+            result, reason, end = ladder_exit(candles, k, s, max_hold, cfg)
+        for j in range(k + 1, end + 1 if result is None else k):
             c = candles[j]
             hit_sl = c.l <= s.stop if long else c.h >= s.stop
             hit_tp = c.h >= s.target if long else c.l <= s.target
@@ -174,9 +226,9 @@ def diag(trades: list[Trade]) -> str:
     gross = sum(t.gross for t in trades) / n
     net = sum(t.r for t in trades) / n
     risk = sum(t.risk_pct for t in trades) / n
-    ex = {k: sum(1 for t in trades if t.reason == k) for k in ("tp", "sl", "timeout")}
+    ex = {k: sum(1 for t in trades if t.reason == k) for k in ("tp", "sl", "be", "timeout")}
     return (f"brutto avgR={gross:+.3f}  koszty={gross - net:.3f}R/trans.  sredni stop={risk:.2f}% ceny  "
-            f"wyjscia: TP={ex['tp']} SL={ex['sl']} timeout={ex['timeout']}")
+            f"wyjscia: TP={ex['tp']} SL={ex['sl']} BE={ex['be']} timeout={ex['timeout']}")
 
 
 def fmt(name: str, st: dict) -> str:
@@ -204,6 +256,21 @@ def report(name: str, candles: list[Candle], cfg: Config, args) -> list[Trade]:
     return trades
 
 
+def table_row(tf: str, trades: list[Trade]) -> str:
+    if not trades:
+        return f"{tf:>4} | brak transakcji"
+    st = stats(trades)
+    n = len(trades)
+    gross = sum(t.gross for t in trades) / n
+    mid = (trades[0].t + trades[-1].t) / 2
+    h1 = [t for t in trades if t.t <= mid]
+    h2 = [t for t in trades if t.t > mid]
+    avg = lambda ts: f"{sum(x.r for x in ts) / len(ts):+.2f}" if ts else "  -  "
+    return (f"{tf:>4} | n={n:<4} win={st['win%']:>5.1f}% avgR={st['avgR']:+.3f} PF={st['PF']:<5} "
+            f"brutto={gross:+.3f} maxDD={st['maxDD_R']:>5.1f}R | polowa1 n={len(h1):<3} avgR={avg(h1)} "
+            f"| polowa2 n={len(h2):<3} avgR={avg(h2)}")
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--symbol", default="BTCUSDT")
@@ -223,18 +290,42 @@ def main(argv=None) -> None:
     ap.add_argument("--monthly", action="store_true", help="print n / R per month for every variant")
     ap.add_argument("--daytrade", action="store_true",
                     help="compare day-trade variants: HTF bias, sessions, 1 trade/day, HTF targets")
-    ap.add_argument("--max-hold", type=int, default=100)
+    ap.add_argument("--pine", action="store_true",
+                    help="use the settings of the Pine script Radar SMC v1.2 (CISD, Asia/HTF pools, OB, TP1-3, NY sessions)")
+    ap.add_argument("--tfs", default="", help="compare timeframes on the SAME period, e.g. 5m,15m,30m,1h")
+    ap.add_argument("--max-hold", type=int, default=None, help="candles; default 100 (288 with --pine)")
     ap.add_argument("--fee-bps", type=float, default=5.0)
-    ap.add_argument("--slip-bps", type=float, default=1.0)
+    ap.add_argument("--slip-bps", type=float, default=None, help="default 1 (0 with --pine)")
     ap.add_argument("--oos", type=float, default=0.3, help="fraction of the period reported as out-of-sample")
     ap.add_argument("--overlap", action="store_true")
     ap.add_argument("--no-compare", action="store_true", help="skip the filter-ablation variants")
     ap.add_argument("--csv", help="write trades of the main run to this CSV")
     args = ap.parse_args(argv)
+    if args.max_hold is None:
+        args.max_hold = 288 if args.pine else 100
+    if args.slip_bps is None:
+        args.slip_bps = 0.0 if args.pine else 1.0
 
     cache = os.path.join(os.environ.get("DATA_DIR", "./data"), "cache")
     tf = TF_SECONDS[args.tf]
     start, end = dt.date.fromisoformat(args.start), dt.date.fromisoformat(args.end)
+    if args.tfs:  # one table, identical period / costs for every timeframe
+        print(f"Pobieram {args.symbol} {args.market} 1m {start}..{end} (cache: {cache}) ...", file=sys.stderr)
+        c1m = load1m(args.symbol, args.market, start, end, cache)
+        print(f"Okres {start}..{end}, koszt {args.fee_bps + args.slip_bps:.1f} bps/strone, max-hold {args.max_hold} swiec"
+              f"{', ustawienia Pine v1.2' if args.pine else ''}\n")
+        for name in [x.strip() for x in args.tfs.split(",") if x.strip()]:
+            cs = resample(c1m, TF_SECONDS[name])
+            cfg = Config(timeframe=name, max_candles=1500, strategies=args.strategy, min_risk_pct=args.min_risk_pct,
+                         htf_tf=args.htf_tf, htf_bias=args.htf_bias, sessions=args.sessions,
+                         max_trades_day=args.max_trades_day, target_mode=args.target_mode, min_rr=args.min_rr)
+            if args.pine:
+                cfg = dataclasses.replace(cfg, **PINE)
+            tr = simulate(cs, cfg, args.max_hold, args.fee_bps, args.slip_bps, args.overlap)
+            print(table_row(name, tr))
+            if args.monthly and tr:
+                print("       miesiecznie: " + monthly(tr))
+        return
     print(f"Pobieram {args.symbol} {args.market} 1m {start}..{end} (cache: {cache}) ...", file=sys.stderr)
     candles = load(args.symbol, args.market, start, end, tf, cache)
     if len(candles) < 200:
@@ -245,6 +336,8 @@ def main(argv=None) -> None:
                   min_risk_pct=args.min_risk_pct, htf_tf=args.htf_tf, htf_bias=args.htf_bias,
                   sessions=args.sessions, max_trades_day=args.max_trades_day,
                   target_mode=args.target_mode, min_rr=args.min_rr)
+    if args.pine:
+        base = dataclasses.replace(base, **PINE)
     main_trades = report("pelny setup", candles, base, args)
     if args.daytrade:
         print("\nTryb day-trade (kazdy wariant osobno; patrz brutto avgR i n):")

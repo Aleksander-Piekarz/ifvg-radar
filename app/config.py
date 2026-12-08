@@ -62,7 +62,19 @@ class Config:
     htf_ema: int = _i("HTF_EMA", 20)
     sessions: str = os.environ.get("SESSIONS", "")  # UTC hours, e.g. "7-11,13-17" (empty = all day)
     max_trades_day: int = _i("MAX_TRADES_DAY", 0)  # per UTC day, 0 = unlimited
-    target_mode: str = os.environ.get("TARGET_MODE", "ltf")  # ltf | htf (HTF swings / PDH-PDL, RR-aware)
+    target_mode: str = os.environ.get("TARGET_MODE", "ltf")  # ltf | htf (RR-aware HTF) | pools (nearest of all pools)
+    session_tz: str = os.environ.get("SESSION_TZ", "")  # IANA tz for SESSIONS / ASIA_SESS / day budget (DST aware); empty = UTC
+    no_weekend: bool = _b("NO_WEEKEND", False)
+    asia_sess: str = os.environ.get("ASIA_SESS", "")  # local hours of the accumulation range, e.g. "20-24"
+    htf_pools: bool = _b("HTF_POOLS", False)  # HTF pivots are liquidity pools (grab + targets)
+    use_ob: bool = _b("USE_OB", False)  # order blocks count as POI
+    ob_disp_atr: float = _f("OB_DISP_ATR", 1.2)
+    exit_mode: str = os.environ.get("EXIT_MODE", "single")  # single | ladder (TP1/TP2/TP3 + break-even)
+    tp2_r: float = _f("TP2_R", 2.5)
+    tp3_r: float = _f("TP3_R", 4.0)
+    tp_q1: int = _i("TP_Q1", 40)  # % of the position closed at TP1
+    tp_q2: int = _i("TP_Q2", 30)
+    move_be: bool = _b("MOVE_BE", True)
 
     # --- notifications / integrations ---
     telegram_token: str = os.environ.get("TELEGRAM_TOKEN", "")
