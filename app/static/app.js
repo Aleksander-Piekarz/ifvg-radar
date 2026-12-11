@@ -82,13 +82,25 @@
   }
 
   function applyOverlay(m) {
+    const stats = m.scalp;
+    $('results').hidden = !stats;
+    $('radar-title').textContent = stats ? 'Scalping złota' : 'IFVG Radar';
+    if (stats) {
+      for (const key of ['base', 'filtered']) {
+        const row = stats[key];
+        $(key + '-n').textContent = row.n;
+        $(key + '-win').textContent = row.n ? fmtNum(100 * row.wins / row.n, 1) + '%' : '–';
+        $(key + '-avg').textContent = row.n ? fmtNum(row.net / row.n, 3) : '–';
+      }
+      $('memory').textContent = `Próbki LONG ${stats.memory_long}, SHORT ${stats.memory_short}. Minimum ${cfg.scalp_min_samples} na kierunek. Koszt ${fmtNum(cfg.scalp_cost, 2)} USDT na jednostkę.`;
+    }
     zones = m.zones || []; signals = m.signals || []; levels = m.levels || {};
     candleS.setMarkers(
       signals.slice().sort((a, b) => a.t - b.t).map((s) => ({
         time: s.t, position: s.direction === 'long' ? 'belowBar' : 'aboveBar',
         color: s.direction === 'long' ? COL.up : COL.dn,
         shape: s.direction === 'long' ? 'arrowUp' : 'arrowDown',
-        text: 'IFVG ' + (s.direction === 'long' ? 'L' : 'S'),
+        text: s.kind.toUpperCase() + (s.direction === 'long' ? ' L' : ' S'),
       })));
     priceLines.forEach((p) => candleS.removePriceLine(p));
     priceLines = [];
@@ -206,16 +218,19 @@
   requestAnimationFrame(draw);
 
   // ---------------------------------------------------------------- data + websocket
-  function setConn(ok) {
+  let connected = false;
+  function showConnection() {
     const el = $('conn');
-    el.textContent = ok ? 'live' : 'offline';
+    const last = list[list.length - 1];
+    const ok = connected && last && cfg && (Date.now() / 1000 - last.time <= 2 * cfg.tf_sec);
+    el.textContent = !connected ? 'offline' : !last ? 'czeka na dane' : !ok ? 'dane opóźnione' : cfg.feed === 'mock' ? 'symulacja' : 'live';
     el.className = 'pill ' + (ok ? 'ok' : 'bad');
   }
+  setInterval(showConnection, 1000);
 
-  async function load() {
-    const s = await (await fetch('/api/state')).json();
+  function snapshot(s) {
     cfg = s.config;
-    $('sym').textContent = `${cfg.symbol} · ${cfg.timeframe} · ${cfg.market}${cfg.feed === 'mock' ? ' · MOCK' : ''}`;
+    $('sym').textContent = `${cfg.feed === 'mock' ? 'MOCK' : 'Binance'} · ${cfg.symbol} · ${cfg.timeframe} · ${cfg.market}`;
     list = s.candles.slice();
     if (s.forming) list.push(s.forming);
     rebuildPos();
@@ -228,11 +243,13 @@
 
   function connect() {
     const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-    ws.onopen = () => { setConn(true); setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000); };
-    ws.onclose = () => { setConn(false); setTimeout(async () => { try { await load(); } catch (e) { /* retry */ } connect(); }, 2000); };
+    let ping;
+    ws.onopen = () => { connected = true; showConnection(); ping = setInterval(() => ws.readyState === 1 && ws.send('ping'), 25000); };
+    ws.onclose = () => { connected = false; clearInterval(ping); showConnection(); setTimeout(connect, 2000); };
     ws.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
-      if (m.type === 'tick') upsert(m.candle);
+      if (m.type === 'snapshot') snapshot(m);
+      else if (m.type === 'tick') upsert(m.candle);
       else if (m.type === 'close') {
         const prev = list[list.length - 2];
         upsert(m.candle);
@@ -243,5 +260,5 @@
     };
   }
 
-  load().then(connect).catch((e) => { console.error(e); setTimeout(() => location.reload(), 3000); });
+  connect();
 })();

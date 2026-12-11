@@ -7,6 +7,16 @@ Wszystko liczy się na **zamknięciu świecy**. Sygnał pojawia się, gdy zamyka
 
 ## Jak to działa
 
+### Scalping złota i nauka
+
+Strona `/` pobiera historię XAUUSDT futures z Binance i buduje świece M1 z bieżących transakcji. Dla tej konfiguracji filtr ocenia setupy IFVG i CISD po zamknięciu minuty. Sprawdza kierunek ukończonej świecy M5 względem EMA 20, nachylenie tej średniej, ATR 14 na M1 względem kosztu oraz średni wynik ostatnich rozliczonych okazji w danym kierunku. W panelu można porównać liczbę, trafność i średni wynik symulowanych wejść przed i po filtracji.
+
+Symulacja zakłada otwarcie na początku kolejnej minuty i wyjście na SL, TP lub po `SCALP_HOLD` świecach. Każdy setup jest oceniany osobno. `SCALP_COST` określa łączny szacowany koszt w USDT na jednostkę. Wartość 0,30 jest przykładowa. Pamięć kierunku obejmuje do 50 wyników i odbudowuje się po restarcie z pobranej historii. Po rozgrzewce filtr może nadal nie wysyłać alertów. Ceny z Binance mogą różnić się od kwotowań GOLD w XTB.
+
+Strona `/learn` odtwarza dane historyczne. Tryb **Sygnały radaru** stosuje ten sam detektor i filtr co na żywo. Wyniki mogą się różnić przy innej historii rozgrzewki lub konfiguracji. Tryb **Wszystkie setupy** pozwala przejrzeć również kandydatów badawczych. Quiz pozwala ocenić sytuację przed odsłonięciem kolejnych świec.
+
+W istniejącej instancji Arcane ustaw `SYMBOL=XAUUSDT`, `MARKET=futures`, `TIMEFRAME=1m` i `FEED=binance`. Zmienne z Compose mają pierwszeństwo przed domyślną konfiguracją aplikacji. Po przebudowie obrazu sprawdź symbol i interwał w nagłówku radaru. Inne konfiguracje rynku i interwału korzystają z wcześniejszego detektora.
+
 1. Strumień `aggTrade` (z flagą agresora) buduje świece z **deltą** i **CVD**. Historia startowa to klines
    z Binance, które zawierają `takerBuyBase`, więc delta historyczna jest dokładna.
 2. **FVG**: luka trzech świec (`low[3] > high[1]` bycza, `high[3] < low[1]` niedźwiedzia), min. wysokość = `MIN_FVG_ATR`·ATR.

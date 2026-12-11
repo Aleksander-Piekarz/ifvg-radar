@@ -40,13 +40,14 @@
 <body>
 <div id="app">
   <header>
-    <b>Nauka modeli</b><a href="/">← radar na żywo</a>
-    <input id="sym" type="text" value="BTCUSDT" list="syms"><datalist id="syms"><option>BTCUSDT</option><option>ETHUSDT</option><option>XAUUSDT</option><option>XAGUSDT</option></datalist>
-    <select id="tf"><option>1m</option><option>5m</option><option selected>15m</option><option>30m</option><option>1h</option><option>4h</option></select>
+    <b>Nauka scalpingu</b><a href="/">← radar na żywo</a>
+    <label class="f">tryb <select id="profile"><option value="scalp" selected>Sygnały radaru</option><option value="study">Wszystkie setupy</option></select></label>
+    <input id="sym" type="text" value="XAUUSDT" list="syms"><datalist id="syms"><option>XAUUSDT</option><option>XAGUSDT</option><option>BTCUSDT</option><option>ETHUSDT</option></datalist>
+    <select id="tf"><option selected>1m</option><option>5m</option><option>15m</option><option>30m</option><option>1h</option><option>4h</option></select>
     <input id="d0" type="date"> <input id="d1" type="date">
     <button id="go" class="pri">Załaduj</button>
     <label class="f"><input id="quiz" type="checkbox"> tryb quiz (ukryj, co było dalej)</label>
-    <label class="f"><input id="allfvg" type="checkbox"> wszystkie FVG</label>
+    <label class="f"><input id="allfvg" type="checkbox"> pokaż strefy FVG</label>
     <span id="status" class="mut"></span>
   </header>
   <div id="charts">
@@ -57,7 +58,7 @@
   <aside>
     <h3>Filtry</h3>
     <div class="filters" id="filters"></div>
-    <div class="mut" style="margin-top:6px">Ocena: <b>A</b> = POI/sweep + V-shape + displacement (CISD) i zgodny trend HTF (struktura i EMA); <b>B</b> = to samo, ale kontra HTF; <b>C</b> = reszta.</div>
+    <div class="mut" style="margin-top:6px">„Sygnały radaru” ćwiczy tylko setupy dopuszczone przez filtr scalpingowy. „Wszystkie setupy” pozwala analizować kandydatów i oceny A/B/C.</div>
     <h3>Wybrany setup</h3>
     <div id="detail"><div class="empty">Wybierz setup z listy (lub użyj ← →).</div></div>
     <div class="nav">

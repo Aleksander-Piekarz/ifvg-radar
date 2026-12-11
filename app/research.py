@@ -44,6 +44,11 @@ WARMUP_DAYS = 5
 _C1M: dict[str, list[Candle]] = {}  # filled before the workers are forked
 
 
+def _init_worker(history: dict[str, list[Candle]]) -> None:
+    global _C1M
+    _C1M = history
+
+
 # ------------------------------------------------------------------ recording pass
 def record_cfg(tf: str) -> Config:
     return Config(
@@ -293,7 +298,7 @@ def main(argv=None) -> None:
     print(f"Zapis setupow: {len(tasks)} zadan (symbol x timeframe) ...", file=sys.stderr)
     workers = args.workers or os.cpu_count() or 1
     sigs: dict[tuple[str, str], list[tuple[int, Signal]]] = {}
-    with ProcessPoolExecutor(max_workers=min(workers, len(tasks))) as ex:
+    with ProcessPoolExecutor(max_workers=min(workers, len(tasks)), initializer=_init_worker, initargs=(_C1M,)) as ex:
         for sym, tf, out in ex.map(record, [t[0] for t in tasks], [t[1] for t in tasks]):
             sigs[(sym, tf)] = out
             print(f"  {sym} {tf}: {len(out)} kandydatow", file=sys.stderr)

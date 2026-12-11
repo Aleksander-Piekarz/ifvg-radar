@@ -1,4 +1,4 @@
-/* Learning page: browse every candidate setup in history, see the model drawn, optionally hide what came next. */
+/* Learning page: replay radar signals without showing their future outcome until the learner reveals it. */
 (() => {
   const L = LightweightCharts;
   const $ = (id) => document.getElementById(id);
@@ -34,7 +34,9 @@
     ['swept_htf', 'grab HTF'], ['swept_asia', 'grab Azji'], ['in_ob', 'w OB'], ['sweep', 'sweep (IFVG)'],
     ['v_shape', 'V-shape'], ['disp', 'displacement'], ['delta', 'delta'], ['cvd_div', 'CVD div'], ['absorption', 'absorpcja'],
   ];
-  const state = { full: [], pos: new Map(), shown: 0, zones: [], all: [], filtered: [], sel: -1, revealed: true };
+  const state = { full: [], pos: new Map(), shown: 0, zones: [], all: [], filtered: [], sel: -1, revealed: true, profile: '' };
+  const isScalpInput = () => $('profile').value === 'scalp';
+  const isScalp = () => state.profile === 'scalp';
 
   function buildFilters() {
     const box = $('filters');
@@ -42,7 +44,7 @@
     box.innerHTML = kinds.map(([id, l, on]) => `<label class="f"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${l}</label>`).join('') +
       '<div style="flex-basis:100%"></div><span class="mut">wymagaj:</span>' +
       FILTERS.map(([k, l]) => `<label class="f"><input type="checkbox" data-flag="${k}"> ${l}</label>`).join('') +
-      '<div style="flex-basis:100%"></div><label class="f">ocena <select id="grade"><option value="A" selected>tylko A</option><option value="AB">A + B</option><option value="all">wszystkie</option></select></label> <label class="f">min RR <select id="minrr"><option value="0">0</option><option value="1">1</option><option value="1.5" selected>1.5</option><option value="2">2</option></select></label> <label class="f">tylko wygrane/przegrane <select id="res"><option value="">wszystkie</option><option value="win">wygrane</option><option value="loss">przegrane</option></select></label>';
+      '<div style="flex-basis:100%"></div><label class="f" id="gradeFilter">ocena <select id="grade"><option value="A" selected>tylko A</option><option value="AB">A + B</option><option value="all">wszystkie</option></select></label> <label class="f" id="rrFilter">min RR <select id="minrr"><option value="0">0</option><option value="1">1</option><option value="1.5" selected>1.5</option><option value="2">2</option></select></label> <label class="f" id="resultFilter">tylko wygrane/przegrane <select id="res"><option value="">wszystkie</option><option value="win">wygrane</option><option value="loss">przegrane</option></select></label>';
     box.addEventListener('change', applyFilters);
   }
 
@@ -55,19 +57,50 @@
     if (!core) return 'C';
     return biasOk(s, 'b_struct') && biasOk(s, 'b_ema') ? 'A' : 'B';
   }
-  const biasChips = (s) => [['b_struct', 'HTF struktura'], ['b_ema', 'HTF EMA']].map(([k, l]) =>
-    `<span class="chip ${biasOk(s, k) ? '' : 'bad'}">${biasOk(s, k) ? '✓' : '✗'} ${l}</span>`).join('');
+  const biasChips = (s) => [['b_struct', 'HTF struktura'], ['b_ema', 'HTF EMA']]
+    .filter(([k]) => Object.prototype.hasOwnProperty.call(s.flags || {}, k))
+    .map(([k, l]) => `<span class="chip ${biasOk(s, k) ? '' : 'bad'}">${biasOk(s, k) ? '✓' : '✗'} ${l}</span>`).join('');
 
   function applyFilters() {
     const need = [...document.querySelectorAll('[data-flag]:checked')].map((e) => e.dataset.flag);
     const ok = { cisd: $('k_cisd').checked, ifvg: $('k_ifvg').checked, long: $('d_long').checked, short: $('d_short').checked };
-    const res = $('res').value, gr = $('grade').value, mrr = Number($('minrr').value);
+    const res = $('quiz').checked ? '' : $('res').value;
+    const gr = isScalp() ? 'all' : $('grade').value;
+    const mrr = isScalp() ? 0 : Number($('minrr').value);
     const rrOf = (s) => { const r = Math.abs(s.entry - s.stop); return r ? Math.abs(s.target - s.entry) / r : 0; };
     state.filtered = state.all.filter((s) => ok[s.kind] && ok[s.direction] && need.every((k) => s.flags && s.flags[k]) &&
       (rrOf(s) >= mrr) && (gr === 'all' || (gr === 'A' ? grade(s) === 'A' : grade(s) !== 'C')) &&
-      (!res || (s.outcome && (res === 'win' ? s.outcome.r > 0 : s.outcome.r <= 0))));
+      (!res || (() => {
+        const outcomeR = isScalp() ? s.outcome?.net_r : s.outcome?.r;
+        return outcomeR != null && (res === 'win' ? outcomeR > 0 : outcomeR <= 0);
+      })()));
     state.sel = -1;
     renderList(); setMarkers(); renderDetail();
+  }
+
+  function applyMode() {
+    const scalp = isScalpInput();
+    if (scalp) {
+      $('sym').value = 'XAUUSDT';
+      $('tf').value = '1m';
+    }
+    $('sym').disabled = scalp;
+    $('tf').disabled = scalp;
+    $('gradeFilter').style.display = scalp ? 'none' : '';
+    $('rrFilter').style.display = scalp ? 'none' : '';
+    $('resultFilter').style.display = $('quiz').checked ? 'none' : '';
+    if (scalp) {
+      $('grade').value = 'all';
+      $('minrr').value = '0';
+    }
+    applyFilters();
+  }
+
+  function clearLesson() {
+    state.full = []; state.pos = new Map(); state.shown = 0; state.zones = []; state.all = [];
+    state.filtered = []; state.sel = -1; state.revealed = true; state.profile = '';
+    setData(); renderList(); renderDetail();
+    $('status').textContent = 'Załaduj dane dla wybranego trybu.';
   }
 
   // ------------------------------------------------------------ data
@@ -91,22 +124,35 @@
   async function load() {
     $('go').disabled = true; msg('Ładuję dane i liczę setupy…'); $('status').textContent = '';
     try {
-      const q = new URLSearchParams({ symbol: $('sym').value.trim(), tf: $('tf').value, start: $('d0').value, end: $('d1').value });
+      const requestedProfile = $('profile').value;
+      const q = new URLSearchParams({ symbol: $('sym').value.trim(), tf: $('tf').value, start: $('d0').value, end: $('d1').value, profile: requestedProfile });
+      if (requestedProfile === 'scalp') q.set('market', 'futures');
       const r = await fetch('/api/replay?' + q);
       if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
       const d = await r.json();
-      state.full = d.candles; state.shown = d.candles.length; state.zones = d.zones; state.all = d.signals;
+      if ($('profile').value !== requestedProfile) return;
+      state.profile = requestedProfile;
+      state.full = d.candles; state.shown = $('quiz').checked ? 0 : d.candles.length; state.zones = d.zones; state.all = d.signals;
       state.pos = new Map(d.candles.map((c, i) => [c.time, i]));
       setData();
       chart.timeScale().fitContent();
-      $('status').textContent = `${d.config.symbol} ${d.config.timeframe}: ${d.candles.length} świec, ${d.signals.length} kandydatów (czas lokalny przeglądarki)`;
-      applyFilters(); msg('');
+      const description = isScalp() ? 'sygnałów radaru' : 'kandydatów';
+      $('status').textContent = `${d.config.symbol} ${d.config.timeframe}: ${d.candles.length} świec, ${d.signals.length} ${description} (czas lokalny przeglądarki)`;
+      applyFilters();
+      if ($('quiz').checked && state.filtered.length) select(0);
+      msg('');
     } catch (e) { msg('Błąd: ' + e.message); }
-    $('go').disabled = false;
+    finally { $('go').disabled = false; }
   }
 
   // ------------------------------------------------------------ list / detail
-  const chips = (s) => `<span class="chip grade${grade(s)}">${grade(s)}</span>` + biasChips(s) + FILTERS.filter(([k]) => s.flags && s.flags[k]).map(([, l]) => `<span class="chip">${l}</span>`).join('');
+  const chips = (s) => {
+    const f = s.flags || {};
+    const flagChips = FILTERS.filter(([k]) => f[k]).map(([, l]) => `<span class="chip">${l}</span>`).join('');
+    const hasGrade = ['b_struct', 'b_ema'].every((k) => Object.prototype.hasOwnProperty.call(f, k));
+    if (isScalp() || !hasGrade) return flagChips;
+    return `<span class="chip grade${grade(s)}">${grade(s)}</span>${biasChips(s)}${flagChips}`;
+  };
   function renderList() {
     $('count').textContent = state.filtered.length;
     const box = $('list');
@@ -120,11 +166,17 @@
     const box = $('detail'), s = state.filtered[state.sel];
     if (!s) { box.innerHTML = '<div class="empty">Wybierz setup z listy (lub użyj ← →).</div>'; return; }
     const o = s.outcome, risk = Math.abs(s.entry - s.stop), rr = risk ? Math.abs(s.target - s.entry) / risk : 0;
-    const res = !o ? '' : (state.revealed
-      ? `<div>Wynik: <span class="${o.r > 0 ? 'win' : 'loss'}">${o.r > 0 ? '+' : ''}${o.r} R</span> <span class="mut">(${o.why === 'tp' ? 'cel' : o.why === 'sl' ? 'stop' : 'timeout'}, brutto)</span></div>`
+    const outcomeR = o && (isScalp() ? o.net_r : o.r);
+    const hasOutcome = outcomeR != null;
+    const outcomeLabel = isScalp() && o && o.net_r != null ? 'po kosztach' : 'brutto';
+    const exitReason = o && ({ tp: 'cel', sl: 'stop', time: 'limit czasu', timeout: 'limit czasu' }[o.why] || o.why);
+    const res = !hasOutcome
+      ? (state.revealed ? '<div class="mut">Brak rozliczonego wejścia w tym okresie.</div>' : '<div class="mut">Wynik ukryty (quiz). „+1 świeca” lub „pokaż wynik”.</div>')
+      : (state.revealed
+      ? `<div>Wynik: <span class="${outcomeR > 0 ? 'win' : 'loss'}">${outcomeR > 0 ? '+' : ''}${fmt(outcomeR, 2)} R</span> <span class="mut">(${exitReason}, ${outcomeLabel})</span></div>`
       : '<div class="mut">Wynik ukryty (quiz). „+1 świeca” lub „pokaż wynik”.</div>');
     const what = s.kind === 'cisd'
-      ? 'CISD: cena zebrała płynność (POI), potem V-shape i zamknięcie ciała poza otwarciem ostatniego ruchu (poziom CISD). Wejście na zamknięciu świecy sygnału.'
+      ? `CISD: cena zebrała płynność (POI), potem V-shape i zamknięcie ciała poza otwarciem ostatniego ruchu (poziom CISD). ${isScalp() ? 'Wejście następuje na otwarciu kolejnej świecy M1.' : 'Wejście następuje na zamknięciu świecy sygnału.'}`
       : 'IFVG: strefa FVG została odwrócona zamknięciem ciała przez nią, a sygnał to retest odwróconej strefy w nowym kierunku.';
     box.innerHTML = `<div class="h" style="display:flex;justify-content:space-between;font-weight:600"><span class="${s.direction}">${s.direction === 'long' ? '▲ LONG' : '▼ SHORT'} ${s.kind.toUpperCase()}</span><span class="mut">${when(s.t)}</span></div>
       <div class="k"><div>wejście<b>${fmt(s.entry)}</b></div><div>SL<b>${fmt(s.stop)}</b></div><div>TP (${s.target_kind || '-'})<b>${fmt(s.target)}</b></div></div>
@@ -146,7 +198,7 @@
     if (state.sel < 0 || state.shown >= state.full.length) return;
     state.shown++; setData(); setMarkers();
     const s = state.filtered[state.sel];
-    if (state.shown > (s.outcome ? posOf(s.outcome.t_exit) + 1 : 0)) state.revealed = true;
+    if (s.outcome?.t_exit && state.shown >= posOf(s.outcome.t_exit) + 1) state.revealed = true;
     renderDetail();
   }
   function reveal() { state.revealed = true; state.shown = state.full.length; setData(); setMarkers(); renderDetail(); }
@@ -179,7 +231,7 @@
     const X = (p) => ts.logicalToCoordinate(p), Y = (v) => candleS.priceToCoordinate(v);
     const lastShown = state.shown - 1;
 
-    if ($('allfvg').checked) {
+    if ($('allfvg').checked && (!$('quiz').checked || state.revealed)) {
       const vis = ts.getVisibleLogicalRange();
       for (const z of state.zones) {
         const a = posOf(z.t_start), b = z.t_end ? posOf(z.t_end) + 1 : state.full.length + 5;
@@ -228,9 +280,15 @@
 
   // ------------------------------------------------------------ wiring
   const iso = (d) => d.toISOString().slice(0, 10);
-  const today = new Date(); $('d1').value = iso(new Date(today - 86400000)); $('d0').value = iso(new Date(today - 14 * 86400000));
+  const today = new Date(); $('d1').value = iso(new Date(today - 86400000)); $('d0').value = iso(new Date(today - 7 * 86400000));
   buildFilters();
+  applyMode();
   $('go').addEventListener('click', load);
+  $('profile').addEventListener('change', () => { applyMode(); clearLesson(); });
+  $('quiz').addEventListener('change', () => {
+    applyMode();
+    if ($('quiz').checked && state.filtered.length) select(state.sel >= 0 ? state.sel : 0);
+  });
   $('prev').addEventListener('click', () => select(state.sel <= 0 ? 0 : state.sel - 1));
   $('next').addEventListener('click', () => select(state.sel + 1));
   $('step').addEventListener('click', step);
