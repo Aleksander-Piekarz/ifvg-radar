@@ -20,12 +20,15 @@ def _b(name: str, default: bool) -> bool:
 @dataclass
 class Config:
     # --- market / feed ---
-    symbol: str = os.environ.get("SYMBOL", "BTCUSDT").upper()
-    timeframe: str = os.environ.get("TIMEFRAME", "5m")
+    symbol: str = os.environ.get("SYMBOL", "XAUUSDT").upper()
+    timeframe: str = os.environ.get("TIMEFRAME", "1m")
     market: str = os.environ.get("MARKET", "futures")  # futures | spot
     feed: str = os.environ.get("FEED", "binance")  # binance | mock
     history_candles: int = _i("HISTORY_CANDLES", 1000)
     max_candles: int = _i("MAX_CANDLES", 1500)
+    scalp_cost: float = _f("SCALP_COST", 0.30)  # round-trip cost per unit, in quote currency
+    scalp_hold: int = _i("SCALP_HOLD", 5)
+    scalp_min_samples: int = _i("SCALP_MIN_SAMPLES", 20)
 
     # --- detector ---
     min_fvg_atr: float = _f("MIN_FVG_ATR", 0.3)  # min FVG height as multiple of ATR
@@ -87,6 +90,10 @@ class Config:
     api_key: str = os.environ.get("API_KEY", "")  # protects /api/signals (header X-API-Key)
 
     data_dir: str = os.environ.get("DATA_DIR", "./data")
+
+    @property
+    def gold_scalping(self) -> bool:
+        return (self.symbol, self.timeframe, self.market) == ("XAUUSDT", "1m", "futures")
 
     @property
     def tf_sec(self) -> int:

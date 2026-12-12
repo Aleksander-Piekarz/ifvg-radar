@@ -55,6 +55,26 @@ def test_kinds_and_errors():
         rp.build("BTCUSDT", "futures", "1m", dt.date(2026, 1, 1), dt.date(2026, 3, 1), "/tmp/x")  # too many candles
 
 
+def test_scalp_lessons_match_live_decisions(monkeypatch):
+    import app.main as live
+    from app.config import Config
+
+    def config(**kw):
+        return Config(scalp_cost=0, scalp_min_samples=2, **kw)
+
+    monkeypatch.setattr(live, "Config", config)
+    monkeypatch.setattr(rp, "Config", config)
+    day = dt.date(2026, 3, 10)
+    bars = fake1m("XAUUSDT", "futures", day, day + dt.timedelta(days=2), "")
+    radar = live.State()
+    expected = []
+    for bar in bars:
+        expected.extend(s.id for s in radar.process_closed(bar))
+    lesson = rp.scalp_replay(bars, bars[0].t)
+    assert expected and expected == [s["id"] for s in lesson["signals"]]
+    assert any(s["outcome"] and "net_r" in s["outcome"] for s in lesson["signals"])
+
+
 def test_api_endpoints(monkeypatch):
     import app.main as m
 
