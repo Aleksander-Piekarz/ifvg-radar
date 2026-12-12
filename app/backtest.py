@@ -238,11 +238,25 @@ def fmt(name: str, st: dict) -> str:
             f"PF={st['PF']:<5}  maxDD={st['maxDD_R']}R")
 
 
+def log_run(name: str, trades: list[Trade], cfg: Config, args, split: str = "all") -> None:
+    """Every tested variant goes to the trial log (data/reports/trials.csv); --no-trials skips it."""
+    if getattr(args, "no_trials", False):
+        return
+    from . import trials
+    label = (f"{name} | {cfg.timeframe} {args.start}..{args.end} strat={cfg.strategies} bias={cfg.htf_bias} "
+             f"sess={cfg.sessions or 'all'} rr>={cfg.min_rr} risk>={cfg.min_risk_pct} "
+             f"cost={args.fee_bps}+{args.slip_bps}bps")
+    trials.log_rs("backtest", label, args.symbol, split, [t.r for t in trades])
+
+
 def report(name: str, candles: list[Candle], cfg: Config, args) -> list[Trade]:
     trades = simulate(candles, cfg, args.max_hold, args.fee_bps, args.slip_bps, args.overlap)
     cut = candles[int(len(candles) * (1 - args.oos))].t
     ins = [t for t in trades if t.t < cut]
     oos = [t for t in trades if t.t >= cut]
+    log_run(name, trades, cfg, args, "all")
+    log_run(name, ins, cfg, args, "ins")
+    log_run(name, oos, cfg, args, "oos")
     print(fmt(name + " [all]", stats(trades)))
     print(fmt(name + " [in-sample]", stats(ins)))
     print(fmt(name + " [OOS]", stats(oos)))
@@ -300,6 +314,7 @@ def main(argv=None) -> None:
     ap.add_argument("--overlap", action="store_true")
     ap.add_argument("--no-compare", action="store_true", help="skip the filter-ablation variants")
     ap.add_argument("--csv", help="write trades of the main run to this CSV")
+    ap.add_argument("--no-trials", action="store_true", help="do not append the runs to data/reports/trials.csv")
     args = ap.parse_args(argv)
     if args.max_hold is None:
         args.max_hold = 288 if args.pine else 100
@@ -322,6 +337,7 @@ def main(argv=None) -> None:
             if args.pine:
                 cfg = dataclasses.replace(cfg, **PINE)
             tr = simulate(cs, cfg, args.max_hold, args.fee_bps, args.slip_bps, args.overlap)
+            log_run("tfs " + name, tr, cfg, args)
             print(table_row(name, tr))
             if args.monthly and tr:
                 print("       miesiecznie: " + monthly(tr))
@@ -381,6 +397,11 @@ def main(argv=None) -> None:
                             t.entry, round(t.r, 3), t.reason, t.flags])
         print(f"\nTransakcje zapisane do {args.csv}")
     print("\nUwaga: wynik historyczny nie jest gwarancja; sprawdz OOS i liczbe transakcji (n) przed wnioskami.")
+    if not args.no_trials:
+        from . import trials
+        sm = trials.summary()
+        print(f"Dziennik prob: {sm['trials']} pomyslow, prog t >= {sm['bar']} i >= {sm['min_trades']} transakcji "
+              f"(python -m app.trials).")
 
 
 if __name__ == "__main__":

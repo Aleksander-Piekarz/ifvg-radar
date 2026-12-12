@@ -6,8 +6,9 @@ from contextlib import asynccontextmanager
 from collections import deque
 
 from fastapi import FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from .candles import CandleBuilder
 from .config import Config
@@ -15,7 +16,7 @@ from .detector import Engine
 from .feeds import make_feed
 from .notify import notify
 from .scalp import ScalpFilter
-from . import replay
+from . import journal, replay, trials
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("app")
@@ -203,6 +204,56 @@ async def api_replay(symbol: str = "", tf: str = "", market: str = "", start: st
     except Exception as e:  # noqa: BLE001  (network / data errors)
         log.warning("replay failed: %r", e)
         raise HTTPException(status_code=502, detail=f"data error: {e!r}")
+
+
+class JournalIn(BaseModel):
+    """One answer of the learner, sent BEFORE the radar's plan and the outcome are shown."""
+    symbol: str = Field(max_length=24)
+    tf: str = Field(max_length=8)
+    profile: str = Field(max_length=12)
+    t: int
+    kind: str = Field(max_length=8)
+    direction: str  # the radar's direction (hidden from the learner until the answer is saved)
+    decision: str
+    structure: str
+    auto_structure: str | None = None
+    confidence: int = 2
+    note: str = Field(default="", max_length=journal.MAX_NOTE)
+    grade: str = Field(default="", max_length=4)
+    rr: float | None = None
+    outcome_r: float | None = None
+    flags: list[str] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/api/journal")
+async def journal_add(body: JournalIn):
+    try:
+        entry = await asyncio.to_thread(journal.add, body.model_dump())
+    except journal.Duplicate:
+        raise HTTPException(status_code=409, detail="Ten setup jest już ocenione (druga odpowiedź mierzyłaby pamięć).")
+    except (ValueError, TypeError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    entries = await asyncio.to_thread(journal.load)
+    return {"entry": entry, "stats": journal.stats(entries)}
+
+
+@app.get("/api/journal")
+async def journal_get(limit: int = 50):
+    entries = await asyncio.to_thread(journal.load)
+    return {"stats": journal.stats(entries), "keys": [e.get("key") for e in entries],
+            "entries": entries[-max(1, min(limit, 500)):][::-1], "trials": trials.summary()}
+
+
+@app.get("/api/journal.csv")
+async def journal_csv():
+    entries = await asyncio.to_thread(journal.load)
+    return Response(journal.to_csv(entries), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=journal.csv"})
+
+
+@app.get("/api/trials")
+async def trials_get():
+    return trials.summary()
 
 
 @app.get("/api/state")

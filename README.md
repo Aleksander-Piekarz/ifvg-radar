@@ -99,6 +99,38 @@ czy order flow w ogóle coś dodaje. Symulacja jest ostrożna: przy SL i TP w je
 naraz, koszty `--fee-bps` + `--slip-bps` na stronę, timeout `--max-hold` świec. Patrz na `n`: kilkanaście
 transakcji nie dowodzi niczego.
 
+## Nauka: tryb ślepy, dziennik i dziennik prób
+
+Strona `/learn` ma trzy narzędzia do **nauki obserwowania struktury**, a nie do szukania przewagi.
+
+**Tryb ślepy** (włącz „tryb quiz”, potem „ślepy: najpierw Twoja decyzja”). Po wybraniu setupu wykres kończy się na
+świecy sygnału. Nie widać kierunku, wejścia, SL, TP, flag ani wyniku (lista też jest neutralna, filtr kierunku
+wyłączony, „+1 świeca” i „pokaż wynik” zablokowane). Najpierw zaznaczasz **strukturę** (wzrostowa / range /
+spadkowa), **decyzję** (LONG / SHORT / pomijam), pewność 1-3 i opcjonalnie jedno zdanie „dlaczego”. Po zatwierdzeniu
+radar pokazuje swój plan i **auto-strukturę**, a wynik odsłaniasz sam („+1 świeca” albo „pokaż wynik”).
+
+**Auto-struktura** („struktura (auto)” + szerokość swingu k): pivoty z k świecami po obu stronach, etykiety
+HH/HL/LH/LL i bias (HH+HL = wzrostowa, LH+LL = spadkowa, reszta = range). Liczona tylko ze świec widocznych na
+wykresie, pivot potrzebuje k świec po prawej, więc nic z przyszłości nie wycieka. Działa też poza quizem, jako
+nakładka do przeglądania historii.
+
+**Twój dziennik** (`DATA_DIR/journal.jsonl`, eksport: `/api/journal.csv`). Setup można ocenić **raz**: druga odpowiedź
+po zobaczeniu wyniku mierzyłaby pamięć. Wycena: zgodnie z radarem = wejście, jego R jest Twoje; „pomijam” jest trafne,
+gdy setup radaru przegrał; przeciw radarowi nie jest wyceniane w R (SL i TP byłyby inne). Statystyki: trafność,
+średnie R Twoich wejść kontra wszystkie setupy radaru (czy Twój wybór coś dodaje), zgodność struktury z auto oraz
+podziały po rodzaju setupu, sesji (UTC), ocenie A/B/C i pewności. Panel zawsze mówi, ile to prób: poniżej 30 to
+anegdota, 30-99 orientacyjnie, od 100 sensowna próba (nadal jeden okres rynku).
+
+**Dziennik prób** (`DATA_DIR/reports/trials.csv`). Każdy wariant przetestowany przez `python -m app.backtest` i
+`python -m app.research` trafia tam automatycznie, także porażki (wyłączenie: `--no-trials`). Próg zaufania rośnie z
+liczbą **unikalnych** pomysłów: `max(3.0, oczekiwane maksimum z N czystych szumów)`, np. 3,0 przy ≤ 10, ok. 3,2 przy
+1000, ok. 3,8 przy 10 000. Wynik „przechodzi” tylko z ≥ 100 transakcji i t ≥ próg, gdzie t = średnie R / odch. std. *
+√n. To sito przesiewowe, nie dowód. Podsumowanie: `python -m app.trials` (`--tail 20` pokazuje ostatnie wiersze).
+Ten sam pomysł na innym podziale (train / OOS / holdout) liczy się jako jedna próba, inny symbol już jako nowa.
+
+Aplikacja nie ma logowania. Dziennik i API są dostępne dla każdego, kto dotrze do portu, więc trzymaj ją za Access
+List w NPM albo w Tailscale, tak jak reszta.
+
 ## Testy
 
 ```bash

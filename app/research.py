@@ -279,6 +279,7 @@ def main(argv=None) -> None:
     ap.add_argument("--workers", type=int, default=0, help="0 = number of CPUs")
     ap.add_argument("--final", action="store_true", help="also show the holdout, for the survivors only")
     ap.add_argument("--csv", help="write all variants (train/validation) to this file")
+    ap.add_argument("--no-trials", action="store_true", help="do not append the variants to data/reports/trials.csv")
     args = ap.parse_args(argv)
 
     symbols = [x.strip() for x in args.symbols.split(",") if x.strip()]
@@ -322,6 +323,21 @@ def main(argv=None) -> None:
                     if sp == "hold":
                         per_sym_hold[sym].append(r)
         rows.append((v, {k: summarize(x) for k, x in per.items()}, per_sym_hold))
+
+    if not args.no_trials:
+        # every sampled variant is one tried idea; train/val rows are logged, holdout only under --final
+        from . import trials
+        sym_key = ",".join(symbols)
+        period = f"{start}..{end} cost={args.fee_bps}+{args.slip_bps}bps"
+        batch = []
+        for v, st, _ph in rows:
+            for sp in ("train", "val"):
+                x = st[sp]
+                n = x["n"]
+                sd = x["sd"] * math.sqrt(n / (n - 1)) if n > 1 else 0.0  # pstdev -> sample sd
+                batch.append({"source": "research", "label": f"{v.label()} | {period}", "symbol": sym_key,
+                              "split": sp, "n_trades": n, "avg_r": x["avg"], "sd_r": sd, "note": f"seed={args.seed}"})
+        trials.log_batch(batch)
 
     print(f"\nOkres {start}..{end}, symbole: {', '.join(symbols)}, timeframe'y: {', '.join(tfs)}")
     print(f"Wariantow: {n_var}, koszt {args.fee_bps + args.slip_bps:.1f} bps na strone, "
@@ -367,6 +383,12 @@ def main(argv=None) -> None:
         for v, st, ph in survivors:
             h = st["hold"]
             good += h["n"] >= 15 and h["avg"] > 0
+            if not args.no_trials:
+                from . import trials
+                hn = h["n"]
+                trials.log_trial("research", f"{v.label()} | {start}..{end} cost={args.fee_bps}+{args.slip_bps}bps",
+                                 ",".join(symbols), "hold", hn, h["avg"],
+                                 h["sd"] * math.sqrt(hn / (hn - 1)) if hn > 1 else 0.0, note="final")
             print(f"- {v.label()}\n    holdout {fmt_s(h)}")
             for sym, rs in sorted(ph.items()):
                 print(f"      {sym}: {fmt_s(summarize(rs))}")
@@ -375,6 +397,12 @@ def main(argv=None) -> None:
             print("Jesli to nadal wyglada dobrze: potwierdz na innych symbolach/okresach i dopiero papierowy handel.")
     else:
         print("\n(Holdout ukryty. Gdy protokol Cie zadowala, a nie wyniki, uruchom jeszcze raz z --final.)")
+
+    if not args.no_trials:
+        from . import trials
+        sm = trials.summary()
+        print(f"\nDziennik prob: {sm['trials']} unikalnych pomyslow w {trials.path()}; prog t >= {sm['bar']} "
+              f"i >= {sm['min_trades']} transakcji (python -m app.trials).")
 
     if args.csv:
         import csv

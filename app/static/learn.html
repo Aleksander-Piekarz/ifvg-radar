@@ -35,6 +35,14 @@
   #detail .k b { display:block; color:var(--txt); }
   #detail p { margin:6px 0 0; color:var(--mut); }
   .win { color:var(--up); font-weight:600; } .loss { color:var(--dn); font-weight:600; }
+  #call { border:1px solid var(--line); border-radius:6px; padding:0 8px 8px; margin-bottom:8px; background:#10151c; }
+  #call:empty { display:none; }
+  #call .grp { margin:4px 0; display:flex; flex-wrap:wrap; gap:2px 10px; align-items:center; }
+  #call .grp > .mut { flex-basis:100%; }
+  #jr table { width:100%; border-collapse:collapse; margin-top:6px; font-size:12px; }
+  #jr th, #jr td { text-align:left; padding:2px 4px; border-bottom:1px solid var(--line); } #jr th { color:var(--mut); font-weight:400; }
+  #jr .k4 { display:grid; grid-template-columns:repeat(4,1fr); gap:4px; margin:6px 0; color:var(--mut); } #jr .k4 b { display:block; color:var(--txt); font-size:15px; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
 </style>
 </head>
 <body>
@@ -47,7 +55,10 @@
     <input id="d0" type="date"> <input id="d1" type="date">
     <button id="go" class="pri">Załaduj</button>
     <label class="f"><input id="quiz" type="checkbox"> tryb quiz (ukryj, co było dalej)</label>
+    <label class="f" id="blindLbl"><input id="blind" type="checkbox" checked> ślepy: najpierw Twoja decyzja</label>
     <label class="f"><input id="allfvg" type="checkbox"> pokaż strefy FVG</label>
+    <label class="f"><input id="struct" type="checkbox"> struktura (auto)</label>
+    <select id="swk" title="szerokość swingu: ile świec po każdej stronie"><option>2</option><option selected>3</option><option>5</option><option>8</option></select>
     <span id="status" class="mut"></span>
   </header>
   <div id="charts">
@@ -61,10 +72,14 @@
     <div class="mut" style="margin-top:6px">„Sygnały radaru” ćwiczy tylko setupy dopuszczone przez filtr scalpingowy. „Wszystkie setupy” pozwala analizować kandydatów i oceny A/B/C.</div>
     <h3>Wybrany setup</h3>
     <div id="detail"><div class="empty">Wybierz setup z listy (lub użyj ← →).</div></div>
+    <div id="call"></div>
     <div class="nav">
       <button id="prev">← poprzedni</button><button id="next">następny →</button>
+      <button id="nextun" title="pierwszy setup bez twojej odpowiedzi">następny nieoceniony</button>
       <button id="step" title="spacja">+1 świeca</button><button id="reveal">pokaż wynik</button>
     </div>
+    <h3>Twój dziennik</h3>
+    <div id="jr"><div class="empty">Brak odpowiedzi. Włącz quiz, aby ćwiczyć.</div></div>
     <h3>Lista (<span id="count">0</span>)</h3>
     <div id="list"><div class="empty">Ustaw symbol, timeframe i zakres, potem „Załaduj”.</div></div>
   </aside>
